@@ -10,6 +10,7 @@ build step:
 |---|---|
 | `index.html` | layout, the status screen and update bar styles |
 | `player.mjs` | polling, layers, transitions |
+| `transitions.mjs` | loads a layer's transition package (below) |
 | `display.mjs` | the display layout: an ordinary screen, or the arch canvas sliced to the LED controller |
 | `layouts.mjs` | the geometry table for sliced layouts (also read by `scripts/ograf-preview.html`) |
 | `perf.mjs` | frame timing stats and what was on screen, posted to signage-web every 5 s |
@@ -58,6 +59,9 @@ What the player uses:
   - `label` is used in log lines.
   - `days`, `start`, `end`, `from` and `until` are the schedule fields
     (below).
+- `transition` (optional, per layer): a transition package that covers the
+  swap between graphics, `{package, version, url, manifest, main, data}`
+  like an item. See "Transitions" below.
 - `warnings[]` are logged to the browser console.
 
 `path` and `packages[]` aren't used by the page.
@@ -112,6 +116,49 @@ layer, `z-index` = `layer`. Each layer runs on its own:
 
 The out-animation finishes before the next graphic loads. That is the
 "animate one out, then the next one in" behaviour.
+
+### Transitions
+
+A layer can name a transition package (the dashboard's program editor:
+*Between graphics*). It replaces the plain swap above when going from one
+graphic to another on that layer. The first graphic, and going to nothing,
+still use the plain swap.
+
+1. Load the transition (manifest, then `import(url + main)`), construct its
+   default export with `{containers, display, next, layer, data, url}`, and
+   wait for its optional `ready` promise (10 s).
+2. `cover()`: it animates over the layer until the old graphic is hidden.
+3. The old graphic gets `visibility: hidden`, and its `stopAction()` and
+   `dispose()` run in the background. At the same time the next graphic is
+   created and `load()`ed, and the transition's optional `hold()` runs (its
+   shortest time on screen).
+4. When both are done: `playAction()` on the new graphic and `reveal()` on
+   the transition, in the same task, so the graphic's in-animation plays as
+   the cover goes away. Then `destroy()`.
+
+`cover`, `hold` and `reveal` each get 5 s; one that throws or times out is
+logged and the swap carries on. A transition that fails to load is skipped
+for 60 s and the layer uses the plain swap.
+
+The constructor gets:
+
+- `containers`: the layer's container in each canvas root (one on a screen,
+  three on the arch). Put the same overlay in each and start animations on
+  all of them in the same task, so the copies stay in step.
+- `display`: `signageDisplay` (below). On the arch, cover the header and
+  the legs.
+- `next`: the incoming item (`label`, `package`, `version`, ...).
+- `data`: the layer's transition data over the manifest schema's defaults.
+
+A transition package is uploaded like a graphic, with an `.ograf.json`
+manifest. `"v_signage": {"kind": "transition"}` in the manifest makes the
+dashboard offer it under *Between graphics* instead of as a graphic. Keep
+the animation on the compositor: animate `transform` and `opacity` only,
+decode images and load fonts in `ready` so nothing paints mid-animation,
+and avoid resting on exactly 90deg rotations.
+
+`perf.json`'s `active` list shows a running transition as its package with
+`"label": "transition"`.
 
 **Content changes** (polled every 2 s, applied without reloading the page):
 

@@ -588,34 +588,50 @@ def resolve_content(item, program=None):
     content["program"] = {"id": pid, "name": p["name"]}
     params = c.loads(item.get("params"), {})   # per-device graphic parameters, by package
     pkgs, vers, need = {}, {}, {}
+
+    def find(pkg_id, pinned):
+        """(version, its record) of a package, or None with a warning."""
+        if pkg_id not in pkgs:
+            meta = c.get(f"PKG#{pkg_id}")
+            pkgs[pkg_id] = c.loads(meta["data"]) if meta else None
+        meta = pkgs[pkg_id]
+        if not meta:
+            content["warnings"].append(f"package {pkg_id} is not uploaded")
+            return None
+        version = pinned or meta.get("active_version")
+        key = (pkg_id, version)
+        if key not in vers:
+            v = c.get(f"PKG#{pkg_id}", f"VER#{version}")
+            vers[key] = c.loads(v["data"]) if v else None
+        ver = vers[key]
+        if not ver:
+            content["warnings"].append(f"{pkg_id} {version} is not uploaded")
+            return None
+        need[key] = ver
+        return version, ver
+
     for layer in p["layers"]:
         items = []
         for it in layer["items"]:
             pkg_id = it["package"]
-            if pkg_id not in pkgs:
-                meta = c.get(f"PKG#{pkg_id}")
-                pkgs[pkg_id] = c.loads(meta["data"]) if meta else None
-            meta = pkgs[pkg_id]
-            if not meta:
-                content["warnings"].append(f"package {pkg_id} is not uploaded")
+            found = find(pkg_id, it.get("version"))
+            if not found:
                 continue
-            version = it.get("version") or meta.get("active_version")
-            key = (pkg_id, version)
-            if key not in vers:
-                v = c.get(f"PKG#{pkg_id}", f"VER#{version}")
-                vers[key] = c.loads(v["data"]) if v else None
-            ver = vers[key]
-            if not ver:
-                content["warnings"].append(f"{pkg_id} {version} is not uploaded")
-                continue
-            need[key] = ver
+            version, ver = found
             out = {k: v for k, v in it.items() if k != "version"}
             if params.get(pkg_id):
                 out["data"] = {**(it.get("data") or {}), **params[pkg_id]}
             out.update({"package": pkg_id, "version": version, "main": ver.get("main", ""),
                         "manifest": ver.get("manifest_file", "")})
             items.append(out)
-        content["layers"].append({"name": layer["name"], "layer": layer["layer"], "items": items})
+        out_layer = {"name": layer["name"], "layer": layer["layer"], "items": items}
+        tr = layer.get("transition")
+        found = find(tr["package"], tr.get("version")) if tr else None
+        if found:
+            version, ver = found
+            out_layer["transition"] = {"package": tr["package"], "version": version, "main": ver.get("main", ""),
+                                       "manifest": ver.get("manifest_file", ""), "data": tr.get("data") or {}}
+        content["layers"].append(out_layer)
     for (pkg_id, version), ver in sorted(need.items()):
         content["packages"].append({"id": pkg_id, "version": version, "sha256": ver["sha256"],
                                     "size": ver["size"], "root": ver.get("root", "")})
@@ -854,7 +870,7 @@ def preview_content(req):
                               program={**clean, "id": draft.get("id") or "preview"})
     content["rev"] = c.sha256(c.dumps(content))[:16]
     for layer in content["layers"]:
-        for it in layer["items"]:
+        for it in layer["items"] + ([layer["transition"]] if layer.get("transition") else []):
             it["url"] = f"/packages/{urllib.parse.quote(it['package'])}/{urllib.parse.quote(it['version'])}/"
     for p in content["packages"]:
         p["url"] = c.s3().generate_presigned_url(
@@ -1064,7 +1080,7 @@ def programs_using(pkg, version=None):
     for i in c.by_kind("program"):
         p = c.loads(i["data"])
         for layer in p["layers"]:
-            for it in layer["items"]:
+            for it in layer["items"] + ([layer["transition"]] if layer.get("transition") else []):
                 if it["package"] == pkg and (version is None or it.get("version") == version):
                     used.append(p["name"])
     return sorted(set(used))

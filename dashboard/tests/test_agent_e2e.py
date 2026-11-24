@@ -118,8 +118,18 @@ def test_agent_end_to_end(server, agent_mod):
     up = http("POST", f"{server}/api/packages/upload", {}, tok)
     http("PUT", up["url"], raw=buf.getvalue(), ctype="application/zip")
     http("POST", f"{server}/api/packages/import", {"key": up["key"], "activate": True}, tok)
+    # And a layer transition package.
+    buf = io.BytesIO()
+    with zipfile.ZipFile(buf, "w") as z:
+        z.writestr("wipe.ograf.json", json.dumps({"id": "wipe", "version": "1.0.0", "name": "Wipe", "main": "wipe.mjs",
+                                                  "v_signage": {"kind": "transition"}}))
+        z.writestr("wipe.mjs", "export default class Wipe {}")
+    up = http("POST", f"{server}/api/packages/upload", {}, tok)
+    http("PUT", up["url"], raw=buf.getvalue(), ctype="application/zip")
+    http("POST", f"{server}/api/packages/import", {"key": up["key"], "activate": True}, tok)
     prog = http("POST", f"{server}/api/programs", {"name": "Lobby", "layers": [
-        {"name": "Main", "layer": 10, "items": [{"package": "clock", "duration": 20, "data": {"tz": "local"}}]}]}, tok)
+        {"name": "Main", "layer": 10, "transition": {"package": "wipe"},
+         "items": [{"package": "clock", "duration": 20, "data": {"tz": "local"}}]}]}, tok)
     settings = {"device": {"name": "lobby-left"}, "display": {"rotation": 90},
                 "network": {"wifi": [{"ssid": "Venue", "psk": "venuepass1", "priority": 3}]}}
     http("PATCH", f"{server}/api/devices/{did}", {"program_id": prog["id"], "settings": settings}, tok)
@@ -136,6 +146,8 @@ def test_agent_end_to_end(server, agent_mod):
     pkgdir = Path(item["path"])
     assert (pkgdir / "clock.mjs").exists() and (pkgdir / "assets/logo.svg").exists()
     assert item["url"] == "/packages/clock/2.0.0/"
+    tr = content["layers"][0]["transition"]
+    assert tr["url"] == "/packages/wipe/1.0.0/" and (Path(tr["path"]) / "wipe.mjs").exists()
     assert content["generation"] == 2 and "url" not in content["packages"][0]
 
     # Next check-in reports results, confirms the network change and the settings.

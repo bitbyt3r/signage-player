@@ -210,3 +210,4 @@ pre.result { background: var(--code); border-radius: 6px; padding: 8px; max-heig
 .mv-tile img { display: block; width: 100%; aspect-ratio: 16 / 9; object-fit: contain; background: #000; border-radius: 6px; }
 .mv-tile.stale img { opacity: 0.4; }
 .mv-meta { padding: 4px 2px; }
+.layer .transition { margin: 4px 0 12px; }

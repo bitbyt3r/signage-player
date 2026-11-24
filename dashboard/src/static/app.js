@@ -683,7 +683,7 @@ async function viewPrograms() {
   setView(
     h("div", { class: "row spread" }, h("h1", {}, "Programs"),
       h("button", { class: "primary", onclick: () => (location.hash = "#/programs/new") }, "New program")),
-    h("p", { class: "muted" }, "A program is a stack of layers. Each layer rotates through its graphics: the current one animates out, then the next animates in."),
+    h("p", { class: "muted" }, "A program is a stack of layers. Each layer rotates through its graphics: the current one animates out, then the next animates in, or a transition package covers the swap."),
     h("div", { class: "panel" }, r.programs.length ? h("table", {},
       h("thead", {}, h("tr", {}, h("th", {}, "Name"), h("th", {}, "Layers"), h("th", {}, "Graphics"), h("th", {}, "Devices"), h("th", {}, "Updated"))),
       h("tbody", {}, r.programs.map((p) => h("tr", {},
@@ -708,13 +708,18 @@ async function viewProgram(id) {
   const pk = (await api("GET", "/api/packages")).packages;
   let p = id === "new" ? { name: "", description: "", layers: [{ name: "Main", layer: 10, items: [] }] } : await api("GET", `/api/programs/${id}`);
   const pkgById = Object.fromEntries(pk.map((x) => [x.id, x]));
+  // Transition packages (manifest "v_signage": {"kind": "transition"}) go in a
+  // layer's transition, not in its list of graphics.
+  const isTransition = (x) => x.versions.some((v) => v.manifest?.v_signage?.kind === "transition");
+  const graphicPkgs = pk.filter((x) => !isTransition(x));
+  const transitionPkgs = pk.filter(isTransition);
   const layersBox = h("div");
   const err = h("div");
   const name = h("input", { value: p.name, placeholder: "Main hall" });
   const desc = h("input", { value: p.description, placeholder: "Optional" });
 
   function itemEditor(it, layer) {
-    const pkgSel = h("select", {}, h("option", { value: "" }, "Choose a package"), pk.map((x) => h("option", { value: x.id }, x.name ? `${x.name} (${x.id})` : x.id)));
+    const pkgSel = h("select", {}, h("option", { value: "" }, "Choose a package"), graphicPkgs.concat(it.package && pkgById[it.package] && isTransition(pkgById[it.package]) ? [pkgById[it.package]] : []).map((x) => h("option", { value: x.id }, x.name ? `${x.name} (${x.id})` : x.id)));
     pkgSel.value = it.package || "";
     const verSel = h("select");
     const fillVersions = () => {
@@ -847,6 +852,47 @@ async function viewProgram(id) {
     render();
   }
 
+  // How the layer goes from one graphic to the next: the default (the
+  // graphic animates out, then the next animates in) or a transition package.
+  function transitionEditor(layer) {
+    const tr = layer.transition || null;
+    const choices = transitionPkgs.concat(tr?.package && !transitionPkgs.some((x) => x.id === tr.package) && pkgById[tr.package] ? [pkgById[tr.package]] : []);
+    const pkgSel = h("select", {}, h("option", { value: "" }, "Animate out, then in"),
+      choices.map((x) => h("option", { value: x.id }, x.name ? `${x.name} (${x.id})` : x.id)),
+      tr?.package && !pkgById[tr.package] ? h("option", { value: tr.package }, `${tr.package} (not uploaded)`) : null);
+    pkgSel.value = tr?.package || "";
+    const pkg = pkgById[pkgSel.value];
+    const verSel = h("select", { disabled: !tr },
+      h("option", { value: "" }, pkg ? `Active version (${pkg.active_version})` : "Active version"),
+      ...(pkg?.versions || []).map((v) => h("option", { value: v.version }, `Pin ${v.version}`)));
+    verSel.value = tr?.version || "";
+    const v = pkg?.versions.find((x) => x.version === (tr?.version || pkg.active_version));
+    const schema = v?.schema?.properties ? withOrder(v.schema, v.schema_order, v.schema_json) : null;
+    let form = null;
+    if (tr && schema) {
+      form = schemaForm(schema, tr.data || {});
+      layer._readTransition = () => { try { tr.data = form.getValue(); return true; } catch { return false; } };
+    } else {
+      delete layer._readTransition;
+    }
+    pkgSel.addEventListener("change", () => {
+      layer._readTransition?.();
+      if (!pkgSel.value) delete layer.transition;
+      else {
+        const np = pkgById[pkgSel.value];
+        const nv = np?.versions.find((x) => x.version === np.active_version);
+        layer.transition = { package: pkgSel.value, version: "", data: schemaDefaults(nv?.schema) };
+      }
+      render();
+    });
+    verSel.addEventListener("change", () => { layer._readTransition?.(); tr.version = verSel.value; render(); });
+    return h("div", { class: "transition" },
+      h("div", { class: "row" },
+        h("label", { class: "field" }, h("span", {}, "Between graphics"), pkgSel),
+        tr ? h("label", { class: "field" }, h("span", {}, "Transition version"), verSel) : null),
+      form);
+  }
+
   function render() {
     syncData();
     layersBox.replaceChildren(...p.layers.map((layer) => h("div", { class: "layer" },
@@ -854,14 +900,18 @@ async function viewProgram(id) {
         h("label", { class: "field" }, h("span", {}, "Layer name"), h("input", { value: layer.name, onchange: (e) => (layer.name = e.target.value) })),
         h("label", { class: "field" }, h("span", {}, "Layer number (higher is in front)"), h("input", { type: "number", value: layer.layer, onchange: (e) => (layer.layer = Number(e.target.value)) })),
         h("button", { type: "button", class: "small danger", onclick: () => { p.layers.splice(p.layers.indexOf(layer), 1); render(); } }, "Remove layer")),
+      transitionEditor(layer),
       layer.items.length ? null : h("p", { class: "muted small" }, "No graphics on this layer yet."),
       layer.items.map((it) => itemEditor(it, layer)),
       h("button", { type: "button", class: "small", style: "margin-top:10px", onclick: () => { layer.items.push({ package: "", version: "", duration: 30, data: {}, _open: true }); render(); } }, "Add graphic"))));
   }
 
   function syncData() {
-    for (const layer of p.layers) for (const it of layer.items) {
-      if (it._read && !it._read()) it._dataError = true;
+    for (const layer of p.layers) {
+      layer._readTransition?.();
+      for (const it of layer.items) {
+        if (it._read && !it._read()) it._dataError = true;
+      }
     }
   }
 
@@ -872,7 +922,8 @@ async function viewProgram(id) {
     p.layers.forEach((l) => l.items.forEach((it) => delete it._dataError));
     if (bad) return null;
     return { name: name.value, description: desc.value, layers: p.layers.map((l) => ({
-      name: l.name, layer: l.layer, items: l.items.map(({ _read, _dataError, _open, ...rest }) => rest) })) };
+      name: l.name, layer: l.layer, ...(l.transition ? { transition: l.transition } : {}),
+      items: l.items.map(({ _read, _dataError, _open, ...rest }) => rest) })) };
   };
 
   const save = async () => {

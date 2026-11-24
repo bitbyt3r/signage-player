@@ -203,11 +203,29 @@ def program(p):
             if it.get("label"):
                 clean["label"] = str(it["label"])[:100]
             out_items.append(clean)
-        out_layers.append({
+        out_layer = {
             "name": str(layer.get("name") or f"Layer {z}")[:100],
             "layer": z,
             "items": out_items,
-        })
+        }
+        # Optional: a transition package that covers the swap between graphics.
+        tr = layer.get("transition")
+        if tr:
+            if not isinstance(tr, dict):
+                errs.append(f"{where}: transition must be an object")
+            else:
+                e = slug(tr.get("package"), f"{where} transition package")
+                tver = tr.get("version") or ""
+                tdata = tr.get("data", {})
+                if e:
+                    errs.append(e)
+                elif tver and slug(tver, "version"):
+                    errs.append(f"{where}: bad transition version")
+                elif not isinstance(tdata, dict):
+                    errs.append(f"{where}: transition data must be a JSON object")
+                else:
+                    out_layer["transition"] = {"package": tr["package"], "version": tver, "data": tdata}
+        out_layers.append(out_layer)
     return {
         "name": (name or "").strip()[:100],
         "description": str(p.get("description") or "")[:500],

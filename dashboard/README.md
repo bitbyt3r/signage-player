@@ -191,7 +191,11 @@ for the pings. Wakes themselves are a message each.
   the current one out before the next one in. Graphics can be limited to
   days of the week, a time of day window, and a date range. *Graphic data* is
   passed to the OGraf graphic; *Fill defaults from schema* uses the defaults
-  in the graphic's manifest.
+  in the graphic's manifest. *Between graphics* picks how a layer goes from
+  one graphic to the next: the default, or a transition package (one whose
+  manifest has `"v_signage": {"kind": "transition"}`) that covers the swap,
+  with its own settings form. See "Transitions" in
+  [docs/player.md](../docs/player.md#transitions).
 - **Graphic parameters**: the Programs page shows each graphic's parameters
   as a form built from its manifest schema (*Edit as JSON* is still there).
   A parameter marked in the schema with
@@ -410,6 +414,12 @@ root and:
     {
       "name": "Lower thirds",
       "layer": 20,                  // higher is in front
+      "transition": {               // optional: a transition package between graphics
+        "package": "magfest-cube-menu", "version": "1.0.0",
+        "path": "...", "url": "/packages/magfest-cube-menu/1.0.0/",
+        "manifest": "magfest-cube-menu.ograf.json", "main": "cube-menu.mjs",
+        "data": {"title": "Up Next"}
+      },
       "items": [                    // play in order, then loop
         {
           "package": "magfest-lower-third",

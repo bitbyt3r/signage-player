@@ -5,6 +5,7 @@ import { isEligible, problems } from "./eligibility.mjs";
 import { esc, getJson, dashboardState, startUpdateBar } from "./status.mjs";
 import { setupDisplay, spanOutputs, wantedLayout } from "./display.mjs";
 import { startPerf, markVisible, markHidden } from "./perf.mjs";
+import { openTransition } from "./transitions.mjs";
 
 const params = new URLSearchParams(location.search);
 const DEMO = params.get("demo") === "1";
@@ -13,6 +14,7 @@ const POLL_MS = 2000;
 const TICK_MS = 1000;
 const FAIL_SKIP_MS = 60000;
 const T_STOP = 5000, T_DISPOSE = 3000, T_LOAD = 15000, T_PLAY = 10000;
+const T_COVER = 5000; // a transition's cover, hold or reveal
 
 const DEMO_CONTENT = {
     rev: "demo", program: { id: "demo", name: "Demo" },
@@ -223,6 +225,13 @@ class LayerRunner {
     async transition(i) {
         this.busy = true;
         try {
+            // A layer transition package covers the swap from one graphic to
+            // the next (not the first graphic, nor going to nothing).
+            const t = this.current && i >= 0 && this.def.transition
+                ? await openTransition(this.def.transition, {
+                    containers: this.containers, display: DISPLAY, next: this.items[i], layer: this.name })
+                : null;
+            if (t) return await this.coveredSwap(t, i);
             await this.takeDown();
             if (this.closed || i < 0) return;
             const item = this.items[i];
@@ -230,6 +239,51 @@ class LayerRunner {
             await this.mount(item);
         } finally {
             this.busy = false;
+        }
+    }
+
+    // With a transition: cover the layer, swap graphics underneath (the old
+    // one hidden and stopped, the new one loaded, out of sight), then start
+    // the new graphic and reveal it in the same task, so its in-animation
+    // plays as the cover leaves.
+    async coveredSwap(t, i) {
+        const item = this.items[i];
+        const tKey = `${this.perfKey}:transition`;
+        markVisible(tKey, { layer: Number(this.def.layer) || 0, layer_name: this.name,
+            package: t.package, version: t.version, label: "transition" });
+        const step = async (what, fn) => {
+            try { await withTimeout(fn(), T_COVER, `transition ${what}`); } catch (e) { warn(`${this.name}: ${t.package}: ${e.message}`); }
+        };
+        let down = null, gone = false;
+        const finish = () => {
+            if (gone) return;
+            gone = true;
+            try { t.destroy?.(); } catch (e) { warn(`${this.name}: ${t.package}: destroy: ${e.message}`); }
+            markHidden(tKey);
+        };
+        try {
+            await step("cover", () => t.cover());
+            const held = step("hold", () => t.hold?.());
+            this.index = i;
+            // The old graphic is out of sight now: hide it so its stopAction
+            // and dispose can finish in the background, and the cover only
+            // has to wait for the cursor tour and the new graphic's load.
+            const old = this.current;
+            for (const el of old?.els || []) el.style.visibility = "hidden";
+            down = this.takeDown();
+            const g = this.closed ? null : await this.prepare(item);
+            await held;
+            if (this.closed) {
+                if (g) await this.dispose(g);
+                return;
+            }
+            const played = g ? this.start(g) : null;
+            await step("reveal", () => t.reveal());
+            finish();
+            await played;
+        } finally {
+            finish();
+            await down;
         }
     }
 
@@ -251,6 +305,12 @@ class LayerRunner {
     }
 
     async mount(item) {
+        const g = await this.prepare(item);
+        if (g) await this.start(g);
+    }
+
+    // Create and load the graphic (not yet playing). null if it failed.
+    async prepare(item) {
         let g;
         try {
             g = await createGraphic(item);
@@ -262,8 +322,21 @@ class LayerRunner {
                 renderCharacteristics: { resolution: { width: DISPLAY.width, height: DISPLAY.height } },
             })), T_LOAD, "load");
             for (const r of loaded) checkResult(r, "load");
-            const cur = { item, els: g.els, defaults: g.defaults, started: Date.now() };
-            this.current = cur;
+            return { item, els: g.els, defaults: g.defaults };
+        } catch (e) {
+            this.fail(item, e);
+            if (g) await this.dispose({ item, els: g.els });
+            return null;
+        }
+    }
+
+    // playAction on a prepared graphic. Its playAction calls are made before
+    // the first await, so a caller can start other animations in the same task.
+    async start(g) {
+        const { item } = g;
+        const cur = { item, els: g.els, defaults: g.defaults, started: Date.now() };
+        this.current = cur;
+        try {
             const played = await withTimeout(all(g.els, (el) => el.playAction({})), T_PLAY, "playAction");
             for (const r of played) checkResult(r, "playAction");
             cur.started = Date.now();
@@ -272,8 +345,8 @@ class LayerRunner {
             log(`${this.name}: playing ${itemName(item)}`);
         } catch (e) {
             this.fail(item, e);
-            if (g) await this.dispose({ item, els: g.els });
-            this.current = null;
+            if (this.current === cur) this.current = null;
+            await this.dispose(cur);
         }
     }
 
