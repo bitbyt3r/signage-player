@@ -23,6 +23,13 @@ install -D -m 0755 "$SRCDIR/dashboard/agent/signage-agent" /usr/lib/signage/sign
 install -D -m 0644 "$SRCDIR/dashboard/agent/signage-agent.service" /usr/lib/systemd/system/signage-agent.service
 install -D -m 0755 "$SRCDIR/dashboard/agent/signage-stream" /usr/lib/signage/signage-stream
 
+# A blank cursor theme for cage and Firefox (XCURSOR_PATH in
+# signage-player.service). cage shows its pointer whenever the seat has a
+# pointer device (a mouse, a keyboard with a mouse interface, a remote's
+# receiver), and the page's "cursor: none" only takes over once the pointer
+# moves over it. Every cursor here is one transparent pixel.
+python3 "$SRCDIR/scripts/blank-cursor.py" /usr/share/signage/cursors/default/cursors
+
 # Drop modules, firmware, translations and Firefox bits players never use
 # (see the script for what and why).
 python3 "$SRCDIR/scripts/trim-image.py" /

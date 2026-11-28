@@ -23,6 +23,9 @@ StandardInput=tty-fail
 StandardOutput=journal
 StandardError=journal
 Environment=XDG_SESSION_TYPE=wayland MOZ_ENABLE_WAYLAND=1 HOME=/var/lib/signage/home
+# Blank cursors (see mkosi.postinst.chroot): no pointer on the sign, even
+# with a mouse plugged in or before anything moves it over the page.
+Environment=XCURSOR_PATH=/usr/share/signage/cursors XCURSOR_THEME=default
 StateDirectory=signage/home
 # The kiosk writes its status page here; /run/signage belongs to root.
 RuntimeDirectory=signage-kiosk

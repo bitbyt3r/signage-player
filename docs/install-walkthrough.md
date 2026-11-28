@@ -136,9 +136,12 @@ yet), held, and animating out.
   and toolbar show for a few seconds on first start. Worth checking on real
   hardware; if it shows there too, a dark `about:blank` start page or
   starting cage's output black until the page loads would hide it.
-- **Mouse cursor in the middle of the screen**: cage draws a cursor even
-  with no pointer device; the host page's `cursor: none` only applies once
-  the pointer moves over it.
+- **Mouse cursor in the middle of the screen**: cage draws a cursor
+  whenever the seat has a pointer device (QEMU's tablet here), and the host
+  page's `cursor: none` only applies once the pointer moves over it. Fixed
+  since 0.3.6: the kiosk uses a theme where every cursor is a transparent
+  pixel (`scripts/blank-cursor.py`, `XCURSOR_PATH` in
+  signage-player.service).
 - **UKI size**: the UKI is about 170 MB, mostly a 165 MB initrd. Loading it
   takes 17 s from the emulated USB stick and 29 s from the emulated NVMe. A
   slimmer initrd would help boot time on real hardware too.
