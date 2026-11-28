@@ -904,7 +904,20 @@ def stream_session(args):
             [SIGNAGE_STREAM, json.dumps(cfg)], env=env, text=True,
             stdin=subprocess.PIPE, stdout=subprocess.PIPE, stderr=None)
     done = threading.Event()
+    # Set once the browser heartbeats over the peer connection itself: the
+    # stream then no longer needs the relay, which can drop (API Gateway's
+    # 2-hour limit, a network blip on either end) without ending the video.
+    watched = threading.Event()
     reason = ["stream ended"]
+    ws_up = [True]
+
+    def ws_send(line):
+        if not ws_up[0]:
+            return
+        try:
+            ws.send(line)
+        except OSError:
+            ws_up[0] = False
 
     def pump_out():
         # signage-stream's messages (offer, info, errors) go to the browser.
@@ -918,19 +931,16 @@ def stream_session(args):
                 continue
             if m.get("t") in ("error", "ended"):
                 reason[0] = m.get("message") or m.get("reason") or reason[0]
-            try:
-                ws.send(line)
-            except OSError:
-                break
+            elif m.get("t") == "watchdog":
+                watched.set()
+                continue
+            ws_send(line)
         done.set()
         ws.close()
 
     def keepalive():
-        while not done.wait(60):
-            try:
-                ws.send('{"t":"ping"}')
-            except OSError:
-                break
+        while not done.wait(60) and ws_up[0]:
+            ws_send('{"t":"ping"}')
 
     threading.Thread(target=pump_out, daemon=True).start()
     threading.Thread(target=keepalive, daemon=True).start()
@@ -944,6 +954,9 @@ def stream_session(args):
             except ValueError:
                 continue
             if m.get("t") in ("answer", "stop"):
+                # After a stop, keep relaying until signage-stream says it ended.
+                if m["t"] == "stop":
+                    watched.clear()
                 proc.stdin.write(json.dumps(m) + "\n")
                 proc.stdin.flush()
             elif m.get("t") == "closed":
@@ -951,8 +964,11 @@ def stream_session(args):
     except (OSError, ConnectionError):
         pass
     finally:
-        done.set()
+        ws_up[0] = False
         ws.close()
+        if watched.is_set() and not done.is_set():
+            log("live view: relay connection gone; the stream carries on while the viewer heartbeats")
+            done.wait()
         try:
             proc.stdin.write('{"t":"stop","reason":"viewer closed"}\n')
             proc.stdin.close()
