@@ -3,6 +3,7 @@ import { gzImageStream, imageStream, saveStream } from "./image.js";
 import { initParams, overrideForm, schemaForm, withOrder } from "./params.js";
 import { initLive, openLive } from "./live.js";
 import { initPerf, perfPanel } from "./perf.js";
+import { biosPanel, initBios } from "./bios.js";
 import { initPearls, viewMultiview, viewPearl, viewPearls } from "./pearls.js";
 import { initPreview, previewPanel } from "./preview.js";
 import { bundledZips, listZip, readEntry } from "./zip.js";
@@ -11,6 +12,7 @@ const $main = document.getElementById("main");
 // (h and api are function declarations below, so they're hoisted.)
 initParams({ h, api });
 initPerf({ h, api });
+initBios({ h, api, toast });
 initLive({ h, api, toast });
 initPreview({ h, api });
 // (setView and every are hoisted function declarations too.)
@@ -415,6 +417,8 @@ function statusPanel(dev, command) {
     h("dt", {}, "Network"), h("dd", {}, net.type === "wifi" ? `WiFi "${net.ssid || "?"}" ${net.signal ?? "?"}%` : net.type || "?", net.interface ? h("span", { class: "muted" }, ` (${net.interface})`) : ""),
     h("dt", {}, "Addresses"), h("dd", { class: "mono" }, (sum.addresses || []).join(", ") || "none", dev.ip ? h("div", { class: "muted" }, `public ${dev.ip}`) : ""),
     h("dt", {}, "MAC"), h("dd", { class: "mono" }, dev.mac),
+    sum.hardware?.model ? [h("dt", {}, "Hardware"), h("dd", {}, sum.hardware.model,
+      sum.hardware.bios_version ? h("span", { class: "muted" }, ` · BIOS ${sum.hardware.bios_version}`) : "")] : null,
     h("dt", {}, "Clock"), h("dd", {}, clockText(dev), ntp.source ? h("span", { class: "muted" }, ` · NTP ${ntp.source}, offset ${((ntp.offset || 0) * 1000).toFixed(1)} ms`) : ""),
     h("dt", {}, "Display"), h("dd", { class: "mono" }, disp || "unknown"),
     h("dt", {}, "Player"), h("dd", {}, sum.player || "?"),
@@ -441,13 +445,17 @@ async function viewDevice(id) {
   const termBox = h("div");
   const liveBox = h("div");
   let lastShotCmd = null;
+  let bios = null;
 
   const title = h("h1");
   const renderHead = () => {
     title.replaceChildren(h("span", { class: `dot ${dev.online ? "on" : "off"}` }), dev.name);
     statusBox.replaceChildren(statusPanel(dev, command));
+    bios?.update(dev);
     cmdBox.replaceChildren(...dev.commands.map((cmd) => h("tr", {},
-      h("td", {}, cmd.type, cmd.args?.version ? ` ${cmd.args.version}` : "", cmd.args?.seconds ? ` ${cmd.args.seconds}s` : "", cmd.file || cmd.args?.name ? h("div", { class: "muted small mono" }, cmd.file || cmd.args.name) : ""),
+      h("td", {}, cmd.type, cmd.args?.version ? ` ${cmd.args.version}` : "", cmd.args?.seconds ? ` ${cmd.args.seconds}s` : "", cmd.file || cmd.args?.name ? h("div", { class: "muted small mono" }, cmd.file || cmd.args.name) : "",
+        cmd.args?.changes ? h("div", { class: "muted small mono", style: "overflow-wrap:anywhere" },
+          Object.entries(cmd.args.changes).map(([k, v]) => `${k}=${v}`).join(", "), cmd.args.reboot ? " + reboot" : "") : ""),
       h("td", { class: cmd.state === "failed" ? "bad" : cmd.state === "done" ? "ok" : "muted" }, cmd.state),
       h("td", { title: new Date(cmd.created * 1000).toLocaleString() }, ago(cmd.created)),
       h("td", {}, (cmd.type === "profile" || cmd.type === "fetch-file") && cmd.state === "done"
@@ -571,6 +579,7 @@ async function viewDevice(id) {
     onchange: async (e) => { await api("PATCH", `/api/devices/${id}`, { notes: e.target.value }); toast("Notes saved"); } });
   notes.value = dev.notes || "";
 
+  bios = biosPanel(dev, { command, deviceId: id });
   renderHead();
   loadShots();
   setView(
@@ -607,7 +616,8 @@ async function viewDevice(id) {
         h("div", { class: "panel" }, h("h2", {}, "Settings"), settingsForm(dev, async (settings) => {
           dev = { ...dev, ...(await api("PATCH", `/api/devices/${id}`, { settings })) };
           toast("Saved; the device applies it at its next check-in");
-        }))),
+        })),
+        h("div", { class: "panel" }, h("h2", {}, "BIOS settings"), bios)),
       h("div", {},
         h("div", { class: "panel" }, h("h2", {}, "Status"), statusBox),
         h("div", { class: "panel" }, h("h2", {}, "Commands"), h("div", { class: "table-wrap" }, h("table", {},

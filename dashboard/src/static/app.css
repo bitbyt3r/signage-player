@@ -210,3 +210,12 @@ pre.result { background: var(--code); border-radius: 6px; padding: 8px; max-heig
 .mv-tile img { display: block; width: 100%; aspect-ratio: 16 / 9; object-fit: contain; background: #000; border-radius: 6px; }
 .mv-tile.stale img { opacity: 0.4; }
 .mv-meta { padding: 4px 2px; }
+/* BIOS settings panel */
+.bios-row { display: grid; grid-template-columns: minmax(0, 1fr) minmax(0, 1.2fr); gap: 4px 12px; align-items: start;
+  padding: 7px 6px; border-bottom: 1px solid var(--line); border-radius: 4px; }
+.bios-row > select, .bios-row > input { width: 100%; }
+.bios-row.changed { background: var(--chip); box-shadow: inset 3px 0 0 var(--accent); }
+.bios-order { display: grid; gap: 4px; }
+.bios-order-item { display: flex; gap: 8px; align-items: center; border: 1px solid var(--line); border-radius: 6px; padding: 2px 4px 2px 8px; }
+.bios-order-item.off { border-style: dashed; }
+.bios-apply { margin-top: 12px; display: grid; gap: 8px; }
