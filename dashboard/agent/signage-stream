@@ -43,6 +43,7 @@ from gi.repository import GLib, Gst, GstSdp, GstWebRTC  # noqa: E402
 FPS = 30
 GATHER_TIMEOUT = 6      # seconds to wait for ICE candidates before sending the offer
 ANSWER_TIMEOUT = 60     # seconds to wait for the browser's answer
+VIEWER_TIMEOUT = 20     # seconds without a heartbeat before the viewer counts as gone
 QUALITY = {"native": None, "1080": (1920, 1080), "720": (1280, 720)}
 
 
@@ -399,6 +400,7 @@ class Stream:
         self.channel = None
         self.answered = False
         self.reason = "stopped"
+        self.last_hb = None
 
     # -- setup
 
@@ -504,6 +506,11 @@ class Stream:
         self.channel = self.webrtc.emit("create-data-channel", "input", None)
         if self.channel:
             self.channel.connect("on-message-string", self.on_input)
+        # Retransmit lost packets when the browser asks (NACK): without it a
+        # lost packet smears the picture until the next keyframe.
+        trans = self.webrtc.emit("get-transceiver", 0)
+        if trans:
+            trans.set_property("do-nack", True)
 
     # -- negotiation (non-trickle: one offer, one answer, candidates inside;
     # the relay can reorder messages, so fewer of them is simpler)
@@ -575,13 +582,29 @@ class Stream:
             GLib.idle_add(self.stop, f"connection {state.value_nick}")
 
     def on_input(self, _ch, text):
-        if not self.input:
-            return
         try:
             for m in json.loads(text) if text.startswith("[") else [json.loads(text)]:
-                self.input.handle(m)
-        except (ValueError, KeyError, TypeError, OSError) as e:
+                t = m.get("t")
+                if t == "hb":
+                    # Dashboards with heartbeats send one every 2 s on this
+                    # channel. Once they have, the stream outlives the relay
+                    # WebSocket and ends when they stop instead.
+                    if self.last_hb is None:
+                        emit({"t": "watchdog"})
+                        GLib.timeout_add_seconds(2, self.check_viewer)
+                    self.last_hb = time.monotonic()
+                elif t == "stop":
+                    GLib.idle_add(self.stop, "closed by the viewer")
+                elif self.input:
+                    self.input.handle(m)
+        except (ValueError, KeyError, TypeError, AttributeError, OSError) as e:
             log(f"bad input event {text[:80]!r}: {e}")
+
+    def check_viewer(self):
+        if time.monotonic() - self.last_hb > VIEWER_TIMEOUT:
+            self.stop("the viewer stopped responding")
+            return False
+        return True
 
     def on_error(self, _bus, msg):
         err, dbg = msg.parse_error()

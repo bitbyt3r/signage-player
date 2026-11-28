@@ -244,8 +244,12 @@ for the pings. Wakes themselves are a message each.
   one to show; the pointer still moves over all of them. Rotated screens are
   turned upright using the device's rotation setting; *Rotate* corrects it
   if one comes out sideways. Mouse and keyboard arrive as a virtual USB
-  tablet and keyboard, which disappear when the view closes. Needs OS
-  0.3.5 or later (0.3.4 has it too, but on players updated to it rather
+  tablet and keyboard, which disappear when the view closes. If the
+  connection drops or the picture freezes, the viewer reconnects by itself
+  (up to five tries). Once the video is up, the relay WebSocket can drop
+  without ending it: the browser sends the device a heartbeat over the video
+  connection, and the device stops about 20 seconds after the heartbeats
+  stop (that needs OS 0.3.7). Needs OS 0.3.5 or later (0.3.4 has it too, but on players updated to it rather
   than installed with it, ffmpeg can't start); see *Live view through
   strict networks* if it can't connect.
 - **BIOS settings**: on a device page, the firmware settings the device's
