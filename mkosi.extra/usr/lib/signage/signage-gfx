@@ -88,6 +88,21 @@ for hw in /sys/class/hwmon/hwmon*; do
     done
 done
 
+h "GPU clocks and power"
+# display.gpu_performance (signage-config) sets the level: "high" pins the
+# clocks at their top level, "auto" lets the driver choose.
+for d in /sys/class/drm/card[0-9]/device; do
+    [[ -r $d/power_dpm_force_performance_level ]] || continue
+    c=${d%/device}; c=${c##*/}
+    echo "$c: performance level $(<"$d/power_dpm_force_performance_level")"
+    [[ -r $d/pp_dpm_sclk ]] && echo "shader clock levels (* = now):" && sed 's/^/  /' "$d/pp_dpm_sclk"
+    for hw in "$d"/hwmon/hwmon*; do
+        for p in power1_average power1_input; do
+            [[ -r $hw/$p ]] && awk -v n="$p" '{printf "GPU power (%s): %.1f W\n", n, $1/1e6}' "$hw/$p" && break
+        done
+    done
+done
+
 h "radeontop (5 s)"
 if command -v radeontop >/dev/null; then
     timeout 10 radeontop -d - -l 5 2>&1 || echo "radeontop failed (not an AMD GPU?)"
