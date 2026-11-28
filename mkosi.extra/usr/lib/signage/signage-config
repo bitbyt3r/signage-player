@@ -18,6 +18,7 @@ import re
 import subprocess
 import sys
 import tempfile
+import time
 import tomllib
 from pathlib import Path
 
@@ -25,12 +26,17 @@ STATE = Path("/var/lib/signage")
 RUN = Path("/run/signage")
 NM_DIR = Path("/etc/NetworkManager/system-connections")
 CHRONY_SOURCES = Path("/etc/chrony/sources.d/signage.sources")
+SYSFS = Path(os.environ.get("SIGNAGE_SYSFS", "/sys"))
+FORCED = RUN / "forced-outputs.json"
 
 ROTATIONS = {0, 90, 180, 270}
 # The player's display layouts (player/layouts.mjs); "" means "screen".
 LAYOUTS = {"", "screen", "arch"}
 # The video mode each sliced layout's LED controller expects.
 LAYOUT_MODES = {"arch": "3840x2160"}
+# Pretend monitors for [display] force: /usr/lib/firmware/edid/signage-<mode>.bin
+# (scripts/make-edid.py writes them into the image).
+FORCE_MODES = ("1280x720", "1920x1080", "2560x1440", "3840x2160")
 OUTPUT_RE = re.compile(r"^[A-Za-z0-9._-]{1,32}$")
 MODE_RE = re.compile(r"^\d+x\d+(@\d+(\.\d+)?)?$")
 NAME_RE = re.compile(r"^[a-z0-9]([a-z0-9-]{0,61}[a-z0-9])?$")
@@ -96,6 +102,12 @@ def validate(cfg):
           lambda v: v == [] or (2 <= len(v) <= 4 and all(isinstance(o, str) and OUTPUT_RE.match(o) for o in v)
                                 and len(set(v)) == len(v)),
           'must be 2 to 4 different output names, left to right, e.g. ["DP-1", "DP-2"]')
+    # Connectors to drive with nothing plugged in (apply_forced_outputs).
+    typed("display", "force", list,
+          lambda v: len(v) <= 8 and all(isinstance(o, str) and OUTPUT_RE.match(o) for o in v) and len(set(v)) == len(v),
+          'must be a list of different output names, e.g. ["DP-1", "DP-2", "DP-3"]')
+    typed("display", "force_mode", str, lambda v: v == "" or v in FORCE_MODES,
+          "must be one of " + ", ".join(FORCE_MODES))
     d = cfg.get("display", {})
     if isinstance(d, dict) and d.get("span") and (d.get("layout") or "screen") != "screen":
         errs.append("display.span: only works with the screen layout")
@@ -274,8 +286,87 @@ def apply_display(cfg):
         "scale": float(d.get("scale", 1.0)),
         # Outputs the page spans, left to right; [] = the usual single page.
         "span": list(d.get("span", [])),
+        # Outputs driven even with no monitor (see apply_forced_outputs).
+        "force": list(d.get("force", [])),
+        "force_mode": d.get("force_mode") or "1920x1080",
     }
     write(RUN / "display.json", json.dumps(out, indent=2) + "\n")
+    apply_forced_outputs(out["force"], out["force_mode"])
+
+
+def connectors():
+    """The GPU's connectors by name (DP-1, HDMI-A-1, ...), plugged in or not."""
+    out = {}
+    for p in sorted((SYSFS / "class/drm").glob("card*-*")):
+        name = p.name.split("-", 1)[1]
+        if not name.startswith("Writeback"):
+            out.setdefault(name, p)
+    return out
+
+
+def write_sys(path, value):
+    try:
+        with open(path, "w") as f:
+            f.write(value)
+        return True
+    except OSError as e:
+        log(f"couldn't write {value!r} to {path}: {e}")
+        return False
+
+
+def apply_forced_outputs(force, fmode):
+    """Drive the [display] force connectors as if a monitor were plugged in.
+
+    The kernel's own switch for this is video=DP-1:e on the command line,
+    but the command line is baked into the signed UKI, so this does the same
+    at run time: writing "on" to a connector's sysfs status forces it
+    connected and sends a hotplug event, so cage lights it up like a real
+    monitor. amdgpu turns a forced port back off unless it has an EDID, so
+    drm.edid_firmware (writable at run time, unlike the debugfs EDID
+    override, which Secure Boot's lockdown blocks) hands it a pretend
+    monitor's EDID first. That EDID wins over a real monitor's on the same
+    port, so a forced port always runs at force_mode.
+    """
+    prev = {}
+    try:
+        prev = json.loads(FORCED.read_text())
+    except (OSError, ValueError):
+        pass
+    before = set(prev.get("outputs", []))
+    if not force and not before:
+        return
+    conns = connectors()
+    # At boot the GPU driver may still be setting up its connectors.
+    deadline = time.monotonic() + 15
+    while force and not conns and time.monotonic() < deadline:
+        time.sleep(0.5)
+        conns = connectors()
+    # A name matching no connector ends the kernel's list without a fallback,
+    # so "none:none" means no EDID override anywhere.
+    fw = ",".join(f"{n}:edid/signage-{fmode}.bin" for n in force) or "none:none"
+    fw_changed = fw != prev.get("firmware", "")
+    if fw_changed:
+        write_sys(SYSFS / "module/drm/parameters/edid_firmware", fw)
+    for n in sorted(before - set(force)):
+        if n in conns:
+            write_sys(conns[n] / "status", "detect")
+            log(f"output {n}: back to detecting a monitor")
+    done, missing = [], []
+    for n in force:
+        if n not in conns:
+            missing.append(n)
+            continue
+        if fw_changed and n in before:
+            # Already forced: re-probe so it picks up the new EDID.
+            write_sys(conns[n] / "status", "detect")
+        if write_sys(conns[n] / "status", "on"):
+            done.append(n)
+    if missing:
+        log(f"display.force: no output named {', '.join(missing)} (outputs: {', '.join(conns) or 'none'})")
+    if done:
+        log(f"forced on {', '.join(done)} at {fmode}")
+    write(FORCED, json.dumps({"outputs": done, "missing": missing, "mode": fmode,
+                              "firmware": fw}, indent=2) + "\n")
 
 
 def apply_player(cfg):

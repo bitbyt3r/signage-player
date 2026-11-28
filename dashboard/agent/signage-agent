@@ -40,6 +40,7 @@ import zipfile
 from pathlib import Path
 
 STATE = Path(os.environ.get("SIGNAGE_STATE", "/var/lib/signage"))
+SYSFS = Path(os.environ.get("SIGNAGE_SYSFS", "/sys"))
 RUN = Path(os.environ.get("SIGNAGE_RUN", "/run/signage"))
 AGENT = STATE / "agent"
 IDENTITY = AGENT / "identity.json"
@@ -186,13 +187,35 @@ def wayland_env():
     return dict(os.environ, XDG_RUNTIME_DIR=str(rd), WAYLAND_DISPLAY=socks[0].name)
 
 
+def ports():
+    """Every output the GPU has (DP-1, DP-2, DP-3 on an M715q), plugged in
+    or not, and whether signage-config forced it on ([display] force)."""
+    forced = read_json(RUN / "forced-outputs.json", {})
+    on = set(forced.get("outputs", []))
+    out = {}
+    for p in sorted(Path(SYSFS, "class/drm").glob("card*-*")):
+        name = p.name.split("-", 1)[1]
+        if name.startswith("Writeback") or name in out:
+            continue
+        try:
+            edid = len((p / "edid").read_bytes()) > 0
+        except OSError:
+            edid = False
+        out[name] = {"name": name, "status": _read(p / "status").strip() or "unknown",
+                     "forced": name in on, "edid": edid}
+    for name in forced.get("missing", []):
+        out.setdefault(name, {"name": name, "status": "missing", "forced": False, "edid": False})
+    return list(out.values())
+
+
 def displays():
+    res = {"ports": ports()}
     env = wayland_env()
     if not env:
-        return {"error": "no Wayland session (is the player running?)"}
+        return {**res, "error": "no Wayland session (is the player running?)"}
     r = run(["wlr-randr", "--json"], env=env, timeout=10)
     if r.returncode != 0:
-        return {"error": (r.stderr or "wlr-randr failed").strip()[:300]}
+        return {**res, "error": (r.stderr or "wlr-randr failed").strip()[:300]}
     outs = []
     try:
         for o in json.loads(r.stdout):
@@ -206,8 +229,8 @@ def displays():
                          "enabled": o.get("enabled"), "current": current if o.get("enabled") else "",
                          "transform": o.get("transform"), "scale": o.get("scale"), "modes": modes[:40]})
     except (ValueError, KeyError, TypeError) as e:
-        return {"error": f"couldn't read wlr-randr output: {e}"}
-    return {"outputs": outs}
+        return {**res, "error": f"couldn't read wlr-randr output: {e}"}
+    return {**res, "outputs": outs}
 
 
 def network():
