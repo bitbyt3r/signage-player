@@ -37,6 +37,10 @@ LAYOUT_MODES = {"arch": "3840x2160"}
 # Pretend monitors for [display] force: /usr/lib/firmware/edid/signage-<mode>.bin
 # (scripts/make-edid.py writes them into the image).
 FORCE_MODES = ("1280x720", "1920x1080", "2560x1440", "3840x2160")
+# amdgpu power_dpm_force_performance_level values display.gpu_performance
+# may set: "high" pins the GPU and memory clocks at their top level,
+# "auto" lets the driver pick them by load.
+GPU_LEVELS = ("auto", "high")
 OUTPUT_RE = re.compile(r"^[A-Za-z0-9._-]{1,32}$")
 MODE_RE = re.compile(r"^\d+x\d+(@\d+(\.\d+)?)?$")
 NAME_RE = re.compile(r"^[a-z0-9]([a-z0-9-]{0,61}[a-z0-9])?$")
@@ -108,6 +112,8 @@ def validate(cfg):
           'must be a list of different output names, e.g. ["DP-1", "DP-2", "DP-3"]')
     typed("display", "force_mode", str, lambda v: v == "" or v in FORCE_MODES,
           "must be one of " + ", ".join(FORCE_MODES))
+    typed("display", "gpu_performance", str, lambda v: v in GPU_LEVELS,
+          "must be one of " + ", ".join(GPU_LEVELS))
     d = cfg.get("display", {})
     if isinstance(d, dict) and d.get("span") and (d.get("layout") or "screen") != "screen":
         errs.append("display.span: only works with the screen layout")
@@ -289,9 +295,11 @@ def apply_display(cfg):
         # Outputs driven even with no monitor (see apply_forced_outputs).
         "force": list(d.get("force", [])),
         "force_mode": d.get("force_mode") or "1920x1080",
+        "gpu_performance": d.get("gpu_performance") or "high",
     }
     write(RUN / "display.json", json.dumps(out, indent=2) + "\n")
     apply_forced_outputs(out["force"], out["force_mode"])
+    apply_gpu_performance(out["gpu_performance"])
 
 
 def connectors():
@@ -367,6 +375,25 @@ def apply_forced_outputs(force, fmode):
         log(f"forced on {', '.join(done)} at {fmode}")
     write(FORCED, json.dumps({"outputs": done, "missing": missing, "mode": fmode,
                               "firmware": fw}, indent=2) + "\n")
+
+
+def apply_gpu_performance(level):
+    """Pin the GPU's clocks (display.gpu_performance). Under "auto" the
+    M715q's Vega iGPU was measured 95% busy at 0.73 of its 1.25 GHz while
+    the player held 60 fps only some of the time: the driver's load
+    heuristic doesn't raise the clock for the compositor's short bursts.
+    "high" keeps the shader and memory clocks at their top level; the SMU's
+    temperature and power limits still apply, so it throttles rather than
+    overheats."""
+    for f in sorted((SYSFS / "class/drm").glob("card[0-9]/device/power_dpm_force_performance_level")):
+        try:
+            now = f.read_text().strip()
+        except OSError:
+            continue
+        if now == level:
+            continue
+        if write_sys(f, level):
+            log(f"GPU {f.parent.parent.name}: performance level {now} -> {level}")
 
 
 def apply_player(cfg):

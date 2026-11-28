@@ -269,6 +269,17 @@ It records what it did in `/run/signage/forced-outputs.json`, which the
 agent reports. The pretend EDID wins over a real monitor's, so a forced
 output always runs at `force_mode`, monitor or not.
 
+### GPU clocks
+
+`[display] gpu_performance = "high"` (the default) writes `high` to amdgpu's
+`power_dpm_force_performance_level`, pinning the shader and memory clocks
+at their top level; `"auto"` hands them back to the driver. Under `auto`, a
+sign showing a busy page measured 95% GPU busy with the clock at 0.73 of
+its 1.25 GHz: the driver's load heuristic reacts to averages, and the
+compositor's work comes in short bursts each frame. The firmware's
+temperature and power limits still apply under `high`. `signage-gfx` shows
+the level, the clock levels, the GPU's power draw and the temperatures.
+
 The player reads `display.json` when it starts and on every poll (2 s). If
 the layout changes, it reloads the page. `?layout=screen` or
 `?layout=arch` overrides the file, for testing on a desktop. `?debug=1`

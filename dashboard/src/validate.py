@@ -16,12 +16,14 @@ SLUG_RE = re.compile(r"^[A-Za-z0-9][A-Za-z0-9._-]{0,127}$")
 HHMM_RE = re.compile(r"^([01]\d|2[0-3]):[0-5]\d$")
 # Pretend monitors for display.force (the device's signage-config FORCE_MODES).
 FORCE_MODES = ("1280x720", "1920x1080", "2560x1440", "3840x2160")
+# display.gpu_performance (the device's signage-config GPU_LEVELS).
+GPU_LEVELS = ("auto", "high")
 
 SETTINGS_KEYS = {
     "device": {"name", "timezone"},
     "network": {"wifi"},
     "ntp": {"servers"},
-    "display": {"mode", "custom", "rotation", "output", "scale", "layout", "span", "force", "force_mode"},
+    "display": {"mode", "custom", "rotation", "output", "scale", "layout", "span", "force", "force_mode", "gpu_performance"},
 }
 
 
@@ -129,6 +131,8 @@ def settings(s):
             errs.append("display.force: different output names, like DP-1")
     if "force_mode" in disp and disp["force_mode"] not in FORCE_MODES:
         errs.append("display.force_mode: one of " + ", ".join(FORCE_MODES))
+    if "gpu_performance" in disp and disp["gpu_performance"] not in GPU_LEVELS:
+        errs.append("display.gpu_performance: one of " + ", ".join(GPU_LEVELS))
     if "scale" in disp:
         sc = disp["scale"]
         if isinstance(sc, bool) or not isinstance(sc, (int, float)) or not 0.25 <= sc <= 4:
