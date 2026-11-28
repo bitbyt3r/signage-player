@@ -14,12 +14,14 @@ OUTPUT_RE = re.compile(r"^[A-Za-z0-9_.-]{0,64}$")
 SPAN_RE = re.compile(r"^[A-Za-z0-9._-]{1,32}$")
 SLUG_RE = re.compile(r"^[A-Za-z0-9][A-Za-z0-9._-]{0,127}$")
 HHMM_RE = re.compile(r"^([01]\d|2[0-3]):[0-5]\d$")
+# Pretend monitors for display.force (the device's signage-config FORCE_MODES).
+FORCE_MODES = ("1280x720", "1920x1080", "2560x1440", "3840x2160")
 
 SETTINGS_KEYS = {
     "device": {"name", "timezone"},
     "network": {"wifi"},
     "ntp": {"servers"},
-    "display": {"mode", "custom", "rotation", "output", "scale", "layout", "span"},
+    "display": {"mode", "custom", "rotation", "output", "scale", "layout", "span", "force", "force_mode"},
 }
 
 
@@ -120,6 +122,13 @@ def settings(s):
             errs.append("display.span: 2 to 4 different output names, left to right, like DP-1")
         elif disp.get("layout") == "arch":
             errs.append("display.span: only works with the screen layout")
+    if "force" in disp:
+        fo = disp["force"]
+        if not (isinstance(fo, list) and len(fo) <= 8 and all(isinstance(x, str) and SPAN_RE.match(x) for x in fo)
+                and len(set(fo)) == len(fo)):
+            errs.append("display.force: different output names, like DP-1")
+    if "force_mode" in disp and disp["force_mode"] not in FORCE_MODES:
+        errs.append("display.force_mode: one of " + ", ".join(FORCE_MODES))
     if "scale" in disp:
         sc = disp["scale"]
         if isinstance(sc, bool) or not isinstance(sc, (int, float)) or not 0.25 <= sc <= 4:

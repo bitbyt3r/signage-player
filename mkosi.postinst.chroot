@@ -34,6 +34,10 @@ python3 "$SRCDIR/scripts/blank-cursor.py" /usr/share/signage/cursors/default/cur
 # (see the script for what and why).
 python3 "$SRCDIR/scripts/trim-image.py" /
 
+# Pretend monitors' EDIDs for outputs forced on with [display] force
+# (signage-config loads them through drm.edid_firmware).
+python3 "$SRCDIR/scripts/make-edid.py" /usr/lib/firmware/edid
+
 systemd-sysusers
 systemctl enable signage-config.service signage-install.service signage-player.service signage-web.service signage-agent.service signage-banner.service
 systemctl enable NetworkManager.service chrony.service fstrim.timer
