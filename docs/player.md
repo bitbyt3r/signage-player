@@ -274,13 +274,15 @@ output always runs at `force_mode`, monitor or not.
 
 ### GPU clocks
 
-`[display] gpu_performance = "high"` (the default) writes `high` to amdgpu's
-`power_dpm_force_performance_level`, pinning the shader and memory clocks
-at their top level; `"auto"` hands them back to the driver. Under `auto`, a
-sign showing a busy page measured 95% GPU busy with the clock at 0.73 of
-its 1.25 GHz: the driver's load heuristic reacts to averages, and the
-compositor's work comes in short bursts each frame. The firmware's
-temperature and power limits still apply under `high`. `signage-gfx` shows
+`[display] gpu_performance` is written to amdgpu's
+`power_dpm_force_performance_level` whenever the config is applied. `"auto"`
+(the default) lets the driver set the clock by load; `"high"` pins the
+shader clock at its top level (1240 MHz on the M715q). 0.3.8 shipped with
+`high` as the default, and an A/B on two signs showed it was a loss: the
+APU's CPU and GPU share one power budget, so with the GPU pinned the
+CPU-heaviest graphic got a third slower or worse (super-supporters, 27 to 18
+fps on one sign and 17 to 10 on the other). Supporters gained 7–20%, and
+everything else held 60 fps either way. `signage-gfx` shows
 the level, the clock levels, the GPU's power draw and the temperatures.
 
 The player reads `display.json` when it starts and on every poll (2 s). If

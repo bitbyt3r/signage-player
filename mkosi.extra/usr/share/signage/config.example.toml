@@ -57,10 +57,10 @@ rotation = 0
 # force = ["DP-1", "DP-2", "DP-3"]
 # The pretend monitor: "1280x720", "1920x1080", "2560x1440" or "3840x2160".
 # force_mode = "1920x1080"
-# GPU clocks: "high" (the default) keeps the GPU and memory at their top
-# clock, which the player needs for 60 fps on busy pages; "auto" lets the
-# driver lower them when it thinks the GPU is idle (a few watts less).
-# gpu_performance = "high"
+# GPU clocks: "auto" (the default) lets the driver set the clock by load.
+# "high" pins it at the top, which on the M715q leaves the CPU less of the
+# shared power budget and made CPU-heavy graphics slower in testing.
+# gpu_performance = "auto"
 
 [player]
 # The player plays whatever program the dashboard assigns. With no program
