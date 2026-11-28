@@ -210,6 +210,7 @@ pre.result { background: var(--code); border-radius: 6px; padding: 8px; max-heig
 .mv-tile img { display: block; width: 100%; aspect-ratio: 16 / 9; object-fit: contain; background: #000; border-radius: 6px; }
 .mv-tile.stale img { opacity: 0.4; }
 .mv-meta { padding: 4px 2px; }
+.layer .transition { margin: 4px 0 12px; }
 /* BIOS settings panel */
 .bios-row { display: grid; grid-template-columns: minmax(0, 1fr) minmax(0, 1.2fr); gap: 4px 12px; align-items: start;
   padding: 7px 6px; border-bottom: 1px solid var(--line); border-radius: 4px; }

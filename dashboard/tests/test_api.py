@@ -238,6 +238,104 @@ def test_packages_programs_content(aws):
     assert call("DELETE", "/api/packages/magfest-lower-third", token=token)[0] == 200
 
 
+def make_transition_zip(version="1.0.0"):
+    buf = io.BytesIO()
+    with zipfile.ZipFile(buf, "w") as z:
+        z.writestr("cube-menu.ograf.json", json.dumps({
+            "id": "magfest-cube-menu", "version": version, "name": "Cube menu", "main": "cube-menu.mjs",
+            "v_signage": {"kind": "transition"},
+            "schema": {"type": "object", "properties": {"title": {"type": "string", "default": "Up Next"}}}}))
+        z.writestr("cube-menu.mjs", "export default class {}")
+    return buf.getvalue()
+
+
+def test_layer_transition(aws):
+    did, tok = enroll()
+    token = login()
+    assert upload_package(token, make_zip("1.0.0"))[0] == 200
+    assert upload_package(token, make_transition_zip("1.0.0"))[0] == 200
+    assert upload_package(token, make_transition_zip("1.1.0"))[0] == 200
+    s, pk = call("GET", "/api/packages", token=token)
+    cube = next(x for x in pk["packages"] if x["id"] == "magfest-cube-menu")
+    assert cube["versions"][0]["manifest"]["v_signage"] == {"kind": "transition"}
+
+    def prog(tr):
+        return {"name": "Main hall", "layers": [{"name": "Main", "layer": 10, "transition": tr,
+                                                "items": [{"package": "magfest-lower-third", "duration": 15}]}]}
+    for bad in ("cube", {"package": "a b"}, {"package": "magfest-cube-menu", "data": []},
+                {"package": "magfest-cube-menu", "version": "../x"}):
+        assert call("POST", "/api/programs", prog(bad), token)[0] == 400, bad
+    s, p = call("POST", "/api/programs", prog({"package": "magfest-cube-menu", "version": "1.0.0",
+                                              "data": {"title": "Next"}}), token)
+    assert s == 200, p
+    assert p["layers"][0]["transition"] == {"kind": "package", "package": "magfest-cube-menu", "version": "1.0.0",
+                                            "data": {"title": "Next"}}
+    call("PATCH", f"/api/devices/{did}", {"program_id": p["id"]}, token)
+    s, r = call("POST", "/device/checkin", {}, device=(did, tok))
+    c = r["content"]
+    assert not c["warnings"]
+    assert c["layers"][0]["transition"] == {"kind": "package", "package": "magfest-cube-menu", "version": "1.0.0",
+                                            "main": "cube-menu.mjs",
+                                            "manifest": "cube-menu.ograf.json", "data": {"title": "Next"}}
+    assert ("magfest-cube-menu", "1.0.0") in {(x["id"], x["version"]) for x in c["packages"]}
+    # A pinned transition version is in use; the package is too.
+    assert call("DELETE", "/api/packages/magfest-cube-menu/versions/1.0.0", token=token)[0] == 409
+    assert call("DELETE", "/api/packages/magfest-cube-menu", token=token)[0] == 409
+    # The preview gets a URL for it like the graphics.
+    s, r = call("POST", "/api/preview", {"program": p}, token)
+    assert s == 200, r
+    assert r["content"]["layers"][0]["transition"]["url"] == "/packages/magfest-cube-menu/1.0.0/"
+    # No transition: the layer has none, as before.
+    s, p2 = call("PUT", f"/api/programs/{p['id']}", prog(None), token)
+    assert s == 200 and "transition" not in p2["layers"][0]
+    # A transition that isn't uploaded is left out with a warning.
+    s, p3 = call("PUT", f"/api/programs/{p['id']}", prog({"package": "nope"}), token)
+    s, r = call("POST", "/device/checkin", {}, device=(did, tok))
+    assert "transition" not in r["content"]["layers"][0] and r["content"]["warnings"] == ["package nope is not uploaded"]
+
+
+def test_transition_kinds(aws):
+    """Crossfade, overlap and sequence transitions, per layer and per item."""
+    did, tok = enroll()
+    token = login()
+    assert upload_package(token, make_zip("1.0.0"))[0] == 200
+    assert upload_package(token, make_transition_zip("1.0.0"))[0] == 200
+
+    def prog(layer_tr, item_trs):
+        items = [{"package": "magfest-lower-third", "duration": 15, "label": f"g{n}",
+                  **({"transition": tr} if tr is not None else {})} for n, tr in enumerate(item_trs)]
+        return {"name": "Kinds", "layers": [{"name": "Main", "layer": 10, "transition": layer_tr, "items": items}]}
+    for bad in ({"kind": "wipe"}, {"kind": "crossfade", "duration_ms": -1}, {"kind": "crossfade", "duration_ms": "x"},
+                {"kind": "crossfade", "duration_ms": 20000}, {"kind": "package"}):
+        assert call("POST", "/api/programs", prog(None, [bad]), token)[0] == 400, bad
+        assert call("POST", "/api/programs", prog(bad, []), token)[0] == 400, bad
+    s, p = call("POST", "/api/programs", prog(
+        {"kind": "crossfade", "duration_ms": 600, "extra": 1},
+        [None, {"kind": "overlap"}, {"kind": "package", "package": "magfest-cube-menu"},
+         {"kind": "sequence"}, {"kind": "crossfade", "entry": True}]), token)
+    assert s == 200, p
+    layer = p["layers"][0]
+    assert layer["transition"] == {"kind": "crossfade", "duration_ms": 600, "entry": False}
+    assert [it.get("transition") for it in layer["items"]] == [
+        None, {"kind": "overlap"}, {"kind": "package", "package": "magfest-cube-menu", "version": "", "data": {}},
+        {"kind": "sequence"}, {"kind": "crossfade", "duration_ms": 800, "entry": True}]
+    call("PATCH", f"/api/devices/{did}", {"program_id": p["id"]}, token)
+    s, r = call("POST", "/device/checkin", {}, device=(did, tok))
+    c = r["content"]
+    assert not c["warnings"]
+    cl = c["layers"][0]
+    assert cl["transition"] == {"kind": "crossfade", "duration_ms": 600, "entry": False}
+    assert cl["items"][1]["transition"] == {"kind": "overlap"}
+    assert cl["items"][2]["transition"] == {"kind": "package", "package": "magfest-cube-menu", "version": "1.0.0",
+                                            "main": "cube-menu.mjs", "manifest": "cube-menu.ograf.json", "data": {}}
+    # An item's transition package is downloaded and in use.
+    assert ("magfest-cube-menu", "1.0.0") in {(x["id"], x["version"]) for x in c["packages"]}
+    assert call("DELETE", "/api/packages/magfest-cube-menu", token=token)[0] == 409
+    s, r = call("POST", "/api/preview", {"program": p}, token)
+    assert r["content"]["layers"][0]["items"][2]["transition"]["url"] == "/packages/magfest-cube-menu/1.0.0/"
+    assert "url" not in r["content"]["layers"][0]["items"][1]["transition"]
+
+
 def test_stick_config(aws):
     import tomllib
     token = login()

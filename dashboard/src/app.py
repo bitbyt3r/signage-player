@@ -611,6 +611,13 @@ def enroll(req):
     return resp(200, {"device_id": did, "token": token})
 
 
+def package_refs(layer):
+    """A layer's graphics and the transition packages it uses (the layer's
+    and its items'), each a dict with package and version."""
+    trs = [layer.get("transition")] + [it.get("transition") for it in layer["items"]]
+    return layer["items"] + [t for t in trs if t and t.get("package") and t.get("kind", "package") == "package"]
+
+
 def resolve_content(item, program=None):
     """What a device plays. program: an unsaved program to use instead of the
     device's assigned one (the program editor's preview)."""
@@ -629,34 +636,65 @@ def resolve_content(item, program=None):
     content["program"] = {"id": pid, "name": p["name"]}
     params = c.loads(item.get("params"), {})   # per-device graphic parameters, by package
     pkgs, vers, need = {}, {}, {}
+
+    def find(pkg_id, pinned):
+        """(version, its record) of a package, or None with a warning."""
+        if pkg_id not in pkgs:
+            meta = c.get(f"PKG#{pkg_id}")
+            pkgs[pkg_id] = c.loads(meta["data"]) if meta else None
+        meta = pkgs[pkg_id]
+        if not meta:
+            content["warnings"].append(f"package {pkg_id} is not uploaded")
+            return None
+        version = pinned or meta.get("active_version")
+        key = (pkg_id, version)
+        if key not in vers:
+            v = c.get(f"PKG#{pkg_id}", f"VER#{version}")
+            vers[key] = c.loads(v["data"]) if v else None
+        ver = vers[key]
+        if not ver:
+            content["warnings"].append(f"{pkg_id} {version} is not uploaded")
+            return None
+        need[key] = ver
+        return version, ver
+
+    def resolve_transition(tr):
+        """A transition for content.json: a package one gets its version, main
+        and manifest; None if its package isn't uploaded (with a warning)."""
+        if not tr:
+            return None
+        if tr.get("kind", "package") != "package":
+            return dict(tr)
+        found = find(tr["package"], tr.get("version"))
+        if not found:
+            return None
+        version, ver = found
+        return {"kind": "package", "package": tr["package"], "version": version, "main": ver.get("main", ""),
+                "manifest": ver.get("manifest_file", ""), "data": tr.get("data") or {}}
+
     for layer in p["layers"]:
         items = []
         for it in layer["items"]:
             pkg_id = it["package"]
-            if pkg_id not in pkgs:
-                meta = c.get(f"PKG#{pkg_id}")
-                pkgs[pkg_id] = c.loads(meta["data"]) if meta else None
-            meta = pkgs[pkg_id]
-            if not meta:
-                content["warnings"].append(f"package {pkg_id} is not uploaded")
+            found = find(pkg_id, it.get("version"))
+            if not found:
                 continue
-            version = it.get("version") or meta.get("active_version")
-            key = (pkg_id, version)
-            if key not in vers:
-                v = c.get(f"PKG#{pkg_id}", f"VER#{version}")
-                vers[key] = c.loads(v["data"]) if v else None
-            ver = vers[key]
-            if not ver:
-                content["warnings"].append(f"{pkg_id} {version} is not uploaded")
-                continue
-            need[key] = ver
+            version, ver = found
             out = {k: v for k, v in it.items() if k != "version"}
             if params.get(pkg_id):
                 out["data"] = {**(it.get("data") or {}), **params[pkg_id]}
             out.update({"package": pkg_id, "version": version, "main": ver.get("main", ""),
                         "manifest": ver.get("manifest_file", "")})
+            out.pop("transition", None)
+            tr = resolve_transition(it.get("transition"))
+            if tr:
+                out["transition"] = tr
             items.append(out)
-        content["layers"].append({"name": layer["name"], "layer": layer["layer"], "items": items})
+        out_layer = {"name": layer["name"], "layer": layer["layer"], "items": items}
+        tr = resolve_transition(layer.get("transition"))
+        if tr:
+            out_layer["transition"] = tr
+        content["layers"].append(out_layer)
     for (pkg_id, version), ver in sorted(need.items()):
         content["packages"].append({"id": pkg_id, "version": version, "sha256": ver["sha256"],
                                     "size": ver["size"], "root": ver.get("root", "")})
@@ -907,7 +945,7 @@ def preview_content(req):
                               program={**clean, "id": draft.get("id") or "preview"})
     content["rev"] = c.sha256(c.dumps(content))[:16]
     for layer in content["layers"]:
-        for it in layer["items"]:
+        for it in package_refs(layer):
             it["url"] = f"/packages/{urllib.parse.quote(it['package'])}/{urllib.parse.quote(it['version'])}/"
     for p in content["packages"]:
         p["url"] = c.s3().generate_presigned_url(
@@ -1117,7 +1155,7 @@ def programs_using(pkg, version=None):
     for i in c.by_kind("program"):
         p = c.loads(i["data"])
         for layer in p["layers"]:
-            for it in layer["items"]:
+            for it in package_refs(layer):
                 if it["package"] == pkg and (version is None or it.get("version") == version):
                     used.append(p["name"])
     return sorted(set(used))
