@@ -1153,7 +1153,9 @@ class Agent:
         out = {k: v for k, v in content.items() if k != "packages"}
         out["packages"] = [{k: v for k, v in p.items() if k != "url"} for p in content.get("packages", [])]
         for layer in out.get("layers", []):
-            for it in layer.get("items", []) + ([layer["transition"]] if layer.get("transition") else []):
+            items = layer.get("items", [])
+            trs = [layer.get("transition")] + [it.get("transition") for it in items]
+            for it in items + [t for t in trs if t and t.get("package") and t.get("kind", "package") == "package"]:
                 it["path"] = str(PACKAGES / it["package"] / it["version"])
                 it["url"] = f"/packages/{urllib.parse.quote(it['package'])}/{urllib.parse.quote(it['version'])}/"
         out["generation"] = int(read_json(CONTENT, {}).get("generation", 0)) + 1

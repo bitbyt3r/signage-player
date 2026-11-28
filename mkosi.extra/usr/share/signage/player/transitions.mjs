@@ -1,7 +1,38 @@
-// Layer transitions: packages that cover the swap from one graphic to the
-// next on a layer (docs/player.md, "Transitions"). A layer in content.json
-// may name one as `transition` ({package, version, url, manifest, main,
-// data}); without it, or if it fails, the layer swaps graphics as before.
+// Layer transitions: how a layer goes from one graphic to the next
+// (docs/player.md, "Transitions"). A layer in content.json may name a
+// default `transition`, and an item its own (used when the layer moves to
+// that item). One is {kind, ...}:
+//   sequence   the old graphic animates out, then the new one in (default)
+//   overlap    both graphics' own animations run at the same time
+//   crossfade  the new graphic fades in over the old one ({duration_ms, entry})
+//   package    a transition package covers the swap ({package, version,
+//              url, manifest, main, data}); a spec with a package and no
+//              kind is one of these
+// If a package fails, the layer swaps graphics as in `sequence`.
+
+export const KINDS = ["sequence", "overlap", "crossfade", "package"];
+export const CROSSFADE_MS = 800;
+
+/** One transition spec, normalised; null if it isn't one we know. */
+export function normalize(spec) {
+    if (!spec || typeof spec !== "object") return null;
+    const kind = spec.kind || (spec.package ? "package" : "");
+    if (!KINDS.includes(kind)) return null;
+    if (kind === "package" && !spec.url) return null;
+    if (kind === "crossfade") {
+        const ms = Number(spec.duration_ms);
+        return { ...spec, kind, duration_ms: Number.isFinite(ms) && ms >= 0 ? Math.min(ms, 10000) : CROSSFADE_MS, entry: !!spec.entry };
+    }
+    return { ...spec, kind };
+}
+
+/**
+ * The transition for moving to `item` on a layer: the item's own, else the
+ * layer's, else sequence. One that isn't usable falls through to the next.
+ */
+export function transitionFor(layer, item) {
+    return normalize(item?.transition) || normalize(layer?.transition) || { kind: "sequence" };
+}
 
 const T_OPEN = 10000;
 const FAIL_SKIP_MS = 60000;

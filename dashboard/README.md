@@ -192,9 +192,13 @@ for the pings. Wakes themselves are a message each.
   days of the week, a time of day window, and a date range. *Graphic data* is
   passed to the OGraf graphic; *Fill defaults from schema* uses the defaults
   in the graphic's manifest. *Between graphics* picks how a layer goes from
-  one graphic to the next: the default, or a transition package (one whose
-  manifest has `"v_signage": {"kind": "transition"}`) that covers the swap,
-  with its own settings form. See "Transitions" in
+  one graphic to the next: the graphics' own animations (out, then in; or
+  both at once), a crossfade (length in ms, and whether the new graphic
+  plays its entry animation during it), or a transition package (one whose
+  manifest has `"v_signage": {"kind": "transition"}`, such as the cube menu)
+  that covers the swap, with its own settings form. Each graphic can
+  override it with *Transition into this graphic*, so every pair in the
+  rotation can have its own. See "Transitions" in
   [docs/player.md](../docs/player.md#transitions).
 - **Graphic parameters**: the Programs page shows each graphic's parameters
   as a form built from its manifest schema (*Edit as JSON* is still there).
@@ -414,7 +418,8 @@ root and:
     {
       "name": "Lower thirds",
       "layer": 20,                  // higher is in front
-      "transition": {               // optional: a transition package between graphics
+      "transition": {               // optional: how the layer goes between graphics
+        "kind": "package",          // or sequence, overlap, crossfade ({duration_ms, entry})
         "package": "magfest-cube-menu", "version": "1.0.0",
         "path": "...", "url": "/packages/magfest-cube-menu/1.0.0/",
         "manifest": "magfest-cube-menu.ograf.json", "main": "cube-menu.mjs",
@@ -431,6 +436,7 @@ root and:
           "duration": 15,           // seconds; 0 = stay until replaced
           "data": {"name": "Welcome"},                     // for the graphic's load/updateAction
           "label": "Welcome",       // optional
+          "transition": {"kind": "crossfade", "duration_ms": 800},  // optional: into this graphic, over the layer's
           "days": [4, 5, 6],        // optional, 0 = Monday
           "start": "10:00",         // optional, local time of day
           "end": "22:00",           // optional

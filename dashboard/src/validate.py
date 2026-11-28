@@ -143,6 +143,47 @@ def _dt(v):
         return False
 
 
+TRANSITION_KINDS = ("sequence", "overlap", "crossfade", "package")
+
+
+def transition(tr, where, errs):
+    """A clean transition spec (docs/player.md, "Transitions"), or None.
+
+    {kind: sequence | overlap | crossfade | package}; crossfade takes
+    duration_ms and entry, package takes package, version and data. A spec
+    with a package and no kind is a package (the first version's shape).
+    """
+    if not tr:
+        return None
+    if not isinstance(tr, dict):
+        errs.append(f"{where}: transition must be an object")
+        return None
+    kind = tr.get("kind") or ("package" if tr.get("package") else "")
+    if kind not in TRANSITION_KINDS:
+        errs.append(f"{where}: transition kind must be one of {', '.join(TRANSITION_KINDS)}")
+        return None
+    if kind == "crossfade":
+        ms = tr.get("duration_ms", 800)
+        if not isinstance(ms, (int, float)) or isinstance(ms, bool) or not 0 <= ms <= 10000:
+            errs.append(f"{where}: crossfade duration must be 0 to 10000 ms")
+            return None
+        return {"kind": kind, "duration_ms": ms, "entry": bool(tr.get("entry"))}
+    if kind != "package":
+        return {"kind": kind}
+    e = slug(tr.get("package"), f"{where} transition package")
+    tver = tr.get("version") or ""
+    tdata = tr.get("data", {})
+    if e:
+        errs.append(e)
+    elif tver and slug(tver, "version"):
+        errs.append(f"{where}: bad transition version")
+    elif not isinstance(tdata, dict):
+        errs.append(f"{where}: transition data must be a JSON object")
+    else:
+        return {"kind": kind, "package": tr["package"], "version": tver, "data": tdata}
+    return None
+
+
 def program(p):
     """Validate a program (layers of rotating graphics)."""
     errs = []
@@ -202,29 +243,20 @@ def program(p):
                     clean[k] = it[k]
             if it.get("label"):
                 clean["label"] = str(it["label"])[:100]
+            # Optional: the transition into this graphic, over the layer's.
+            tr = transition(it.get("transition"), w, errs)
+            if tr:
+                clean["transition"] = tr
             out_items.append(clean)
         out_layer = {
             "name": str(layer.get("name") or f"Layer {z}")[:100],
             "layer": z,
             "items": out_items,
         }
-        # Optional: a transition package that covers the swap between graphics.
-        tr = layer.get("transition")
+        # Optional: how the layer goes from one graphic to the next.
+        tr = transition(layer.get("transition"), where, errs)
         if tr:
-            if not isinstance(tr, dict):
-                errs.append(f"{where}: transition must be an object")
-            else:
-                e = slug(tr.get("package"), f"{where} transition package")
-                tver = tr.get("version") or ""
-                tdata = tr.get("data", {})
-                if e:
-                    errs.append(e)
-                elif tver and slug(tver, "version"):
-                    errs.append(f"{where}: bad transition version")
-                elif not isinstance(tdata, dict):
-                    errs.append(f"{where}: transition data must be a JSON object")
-                else:
-                    out_layer["transition"] = {"package": tr["package"], "version": tver, "data": tdata}
+            out_layer["transition"] = tr
         out_layers.append(out_layer)
     return {
         "name": (name or "").strip()[:100],

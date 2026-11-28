@@ -5,7 +5,7 @@ import { isEligible, problems } from "./eligibility.mjs";
 import { esc, getJson, dashboardState, startUpdateBar } from "./status.mjs";
 import { setupDisplay, spanOutputs, wantedLayout } from "./display.mjs";
 import { startPerf, markVisible, markHidden } from "./perf.mjs";
-import { openTransition } from "./transitions.mjs";
+import { openTransition, transitionFor } from "./transitions.mjs";
 
 const params = new URLSearchParams(location.search);
 const DEMO = params.get("demo") === "1";
@@ -225,13 +225,17 @@ class LayerRunner {
     async transition(i) {
         this.busy = true;
         try {
-            // A layer transition package covers the swap from one graphic to
-            // the next (not the first graphic, nor going to nothing).
-            const t = this.current && i >= 0 && this.def.transition
-                ? await openTransition(this.def.transition, {
-                    containers: this.containers, display: DISPLAY, next: this.items[i], layer: this.name })
-                : null;
-            if (t) return await this.coveredSwap(t, i);
+            // Going from one graphic to the next uses the item's or the
+            // layer's transition. The first graphic, and going to nothing,
+            // always animate in or out on their own.
+            const spec = this.current && i >= 0 ? transitionFor(this.def, this.items[i]) : { kind: "sequence" };
+            if (spec.kind === "package") {
+                const t = await openTransition(spec, {
+                    containers: this.containers, display: DISPLAY, next: this.items[i], layer: this.name });
+                if (t) return await this.coveredSwap(t, i);
+            } else if (spec.kind === "overlap" || spec.kind === "crossfade") {
+                return await this.blendSwap(spec, i);
+            }
             await this.takeDown();
             if (this.closed || i < 0) return;
             const item = this.items[i];
@@ -270,7 +274,7 @@ class LayerRunner {
             // has to wait for the cursor tour and the new graphic's load.
             const old = this.current;
             for (const el of old?.els || []) el.style.visibility = "hidden";
-            down = this.takeDown();
+            down = this.takeDown(old, { skipAnimation: true });
             const g = this.closed ? null : await this.prepare(item);
             await held;
             if (this.closed) {
@@ -287,13 +291,63 @@ class LayerRunner {
         }
     }
 
-    async takeDown() {
-        const cur = this.current;
-        if (!cur) return;
-        this.current = null;
-        markHidden(this.perfKey);
+    // Both graphics on screen at once: load the new one out of sight, then in
+    // one task either start the old one's out-animation and the new one's
+    // in-animation (overlap), or start the new one and fade it in over the
+    // old one (crossfade). Opacity is animated on the graphic elements, so
+    // the fade stays on the compositor.
+    async blendSwap(spec, i) {
+        const item = this.items[i];
+        const old = this.current;
+        this.index = i;
+        const g = this.closed ? null : await this.prepare(item);
+        if (!g || this.closed) {
+            if (g) await this.dispose(g);
+            await this.takeDown();
+            return;
+        }
+        const tKey = `${this.perfKey}:transition`;
+        markVisible(tKey, { layer: Number(this.def.layer) || 0, layer_name: this.name,
+            package: spec.kind, version: "", label: "transition" });
         try {
-            const res = await withTimeout(all(cur.els, (el) => el.stopAction?.({})), T_STOP, "stopAction");
+            if (spec.kind === "overlap") {
+                const down = this.takeDown(old);
+                const played = this.start(g);
+                await Promise.all([down, played]);
+                return;
+            }
+            const ms = spec.duration_ms;
+            const opts = { duration: ms, easing: "ease-in-out", fill: "forwards" };
+            for (const el of g.els) el.style.opacity = "0";
+            const played = this.start(g, spec.entry ? {} : { skipAnimation: true });
+            const fades = [
+                ...g.els.map((el) => el.animate([{ opacity: 0 }, { opacity: 1 }], opts)),
+                ...(old?.els || []).map((el) => el.animate([{ opacity: 1 }, { opacity: 0 }], opts)),
+            ];
+            try {
+                await withTimeout(Promise.all(fades.map((a) => a.finished)), ms + 2000, "crossfade");
+            } catch (e) { warn(`${this.name}: ${e.message}`); }
+            // Drop the animations' fill so nothing stays promoted for opacity.
+            for (const el of old?.els || []) el.style.visibility = "hidden";
+            for (const el of g.els) el.style.opacity = "";
+            for (const a of fades) a.cancel();
+            await Promise.all([played, this.takeDown(old, { skipAnimation: true })]);
+        } finally {
+            markHidden(tKey);
+        }
+    }
+
+    // stopAction and dispose a graphic (the current one by default). Its
+    // stopAction calls are made before the first await, so a caller can
+    // start other animations in the same task.
+    async takeDown(cur = this.current, { skipAnimation = false } = {}) {
+        if (!cur) return;
+        if (this.current === cur) {
+            this.current = null;
+            markHidden(this.perfKey);
+        }
+        try {
+            const res = await withTimeout(all(cur.els, (el) => el.stopAction?.(skipAnimation ? { skipAnimation: true } : {})), T_STOP, "stopAction");
             for (const r of res) checkResult(r, "stopAction");
         } catch (e) { warn(`${this.name}: ${itemName(cur.item)}: ${e.message}`); }
         await this.dispose(cur);
@@ -314,7 +368,8 @@ class LayerRunner {
         let g;
         try {
             g = await createGraphic(item);
-            g.els.forEach((el, i) => this.containers[i].append(el));
+            // Out of sight until playAction (start()).
+            g.els.forEach((el, i) => { el.style.visibility = "hidden"; this.containers[i].append(el); });
             const data = { ...g.defaults, ...(item.data || {}) };
             const loaded = await withTimeout(all(g.els, (el) => el.load({
                 data: structuredClone(data),
@@ -332,12 +387,13 @@ class LayerRunner {
 
     // playAction on a prepared graphic. Its playAction calls are made before
     // the first await, so a caller can start other animations in the same task.
-    async start(g) {
+    async start(g, params = {}) {
         const { item } = g;
         const cur = { item, els: g.els, defaults: g.defaults, started: Date.now() };
         this.current = cur;
         try {
-            const played = await withTimeout(all(g.els, (el) => el.playAction({})), T_PLAY, "playAction");
+            for (const el of g.els) el.style.visibility = "";
+            const played = await withTimeout(all(g.els, (el) => el.playAction({ ...params })), T_PLAY, "playAction");
             for (const r of played) checkResult(r, "playAction");
             cur.started = Date.now();
             markVisible(this.perfKey, { layer: Number(this.def.layer) || 0, layer_name: this.name,

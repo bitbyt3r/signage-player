@@ -683,7 +683,7 @@ async function viewPrograms() {
   setView(
     h("div", { class: "row spread" }, h("h1", {}, "Programs"),
       h("button", { class: "primary", onclick: () => (location.hash = "#/programs/new") }, "New program")),
-    h("p", { class: "muted" }, "A program is a stack of layers. Each layer rotates through its graphics: the current one animates out, then the next animates in, or a transition package covers the swap."),
+    h("p", { class: "muted" }, "A program is a stack of layers. Each layer rotates through its graphics, going from one to the next with a transition: the graphics' own out and in animations, a crossfade, or a transition package such as the cube menu."),
     h("div", { class: "panel" }, r.programs.length ? h("table", {},
       h("thead", {}, h("tr", {}, h("th", {}, "Name"), h("th", {}, "Layers"), h("th", {}, "Graphics"), h("th", {}, "Devices"), h("th", {}, "Updated"))),
       h("tbody", {}, r.programs.map((p) => h("tr", {},
@@ -800,6 +800,7 @@ async function viewProgram(id) {
       if (days && days < 7) bits.push(it.days.map((i) => DAYS[i]).join(" "));
       if (it.start || it.end) bits.push(`${it.start || "00:00"}–${it.end || "24:00"}`);
       if (it.from || it.until) bits.push(`${(it.from || "").replace("T", " ") || "…"} to ${(it.until || "").replace("T", " ") || "…"}`);
+      if (it.transition) bits.push(`in: ${transitionName(it.transition)}`);
       const schema = verSchema();
       for (const [k, ps] of Object.entries(schema?.properties || {})) {
         const v = it.data?.[k];
@@ -831,6 +832,7 @@ async function viewProgram(id) {
           h("label", { class: "field" }, h("span", {}, "Until time of day"), field("end", "time")),
           h("label", { class: "field" }, h("span", {}, "Starting on"), field("from", "datetime-local")),
           h("label", { class: "field" }, h("span", {}, "Ending on"), field("until", "datetime-local")))),
+      transitionEditor(it, true),
       h("h3", { class: "small-h" }, "Graphic parameters"),
       dataBox,
       h("div", { class: "row" },
@@ -852,46 +854,82 @@ async function viewProgram(id) {
     render();
   }
 
-  // How the layer goes from one graphic to the next: the default (the
-  // graphic animates out, then the next animates in) or a transition package.
-  function transitionEditor(layer) {
-    const tr = layer.transition || null;
+  // How a layer goes from one graphic to the next (docs/player.md,
+  // "Transitions"). On a layer it is the default; on a graphic it is used
+  // when the layer moves to that graphic, and "Layer's transition" leaves it
+  // to the layer.
+  const TRANSITION_KINDS = [
+    ["sequence", "Own animations: out, then in"],
+    ["overlap", "Own animations: out and in together"],
+    ["crossfade", "Crossfade"],
+  ];
+  function transitionEditor(owner, isItem) {
+    const tr = owner.transition || null;
+    const kind = tr ? tr.kind || (tr.package ? "package" : "sequence") : "";
     const choices = transitionPkgs.concat(tr?.package && !transitionPkgs.some((x) => x.id === tr.package) && pkgById[tr.package] ? [pkgById[tr.package]] : []);
-    const pkgSel = h("select", {}, h("option", { value: "" }, "Animate out, then in"),
-      choices.map((x) => h("option", { value: x.id }, x.name ? `${x.name} (${x.id})` : x.id)),
-      tr?.package && !pkgById[tr.package] ? h("option", { value: tr.package }, `${tr.package} (not uploaded)`) : null);
-    pkgSel.value = tr?.package || "";
-    const pkg = pkgById[pkgSel.value];
-    const verSel = h("select", { disabled: !tr },
-      h("option", { value: "" }, pkg ? `Active version (${pkg.active_version})` : "Active version"),
-      ...(pkg?.versions || []).map((v) => h("option", { value: v.version }, `Pin ${v.version}`)));
-    verSel.value = tr?.version || "";
-    const v = pkg?.versions.find((x) => x.version === (tr?.version || pkg.active_version));
-    const schema = v?.schema?.properties ? withOrder(v.schema, v.schema_order, v.schema_json) : null;
-    let form = null;
-    if (tr && schema) {
-      form = schemaForm(schema, tr.data || {});
-      layer._readTransition = () => { try { tr.data = form.getValue(); return true; } catch { return false; } };
-    } else {
-      delete layer._readTransition;
+    const sel = h("select", {},
+      isItem ? h("option", { value: "" }, "Layer's transition") : null,
+      TRANSITION_KINDS.map(([k, text]) => h("option", { value: isItem || k !== "sequence" ? k : "" }, text)),
+      choices.length ? h("optgroup", { label: "Transition packages" },
+        choices.map((x) => h("option", { value: `pkg:${x.id}` }, x.name ? `${x.name} (${x.id})` : x.id))) : null,
+      tr?.package && !pkgById[tr.package] ? h("option", { value: `pkg:${tr.package}` }, `${tr.package} (not uploaded)`) : null);
+    sel.value = kind === "package" ? `pkg:${tr.package}` : (!isItem && kind === "sequence" ? "" : kind);
+    let read = () => true;
+    let extra = [];
+    if (kind === "crossfade") {
+      const ms = h("input", { type: "number", min: 0, max: 10000, step: 50, value: tr.duration_ms ?? 800 });
+      const entry = h("input", { type: "checkbox", checked: !!tr.entry });
+      read = () => { tr.duration_ms = Number(ms.value) || 0; tr.entry = entry.checked; return true; };
+      ms.addEventListener("input", read);
+      entry.addEventListener("change", read);
+      extra = [
+        h("label", { class: "field" }, h("span", {}, "Fade length (ms)"), ms),
+        h("label", { class: "check" }, entry, "Play the graphic's entry animation during the fade"),
+      ];
     }
-    pkgSel.addEventListener("change", () => {
-      layer._readTransition?.();
-      if (!pkgSel.value) delete layer.transition;
-      else {
-        const np = pkgById[pkgSel.value];
-        const nv = np?.versions.find((x) => x.version === np.active_version);
-        layer.transition = { package: pkgSel.value, version: "", data: schemaDefaults(nv?.schema) };
+    let form = null;
+    if (kind === "package") {
+      const pkg = pkgById[tr.package];
+      const verSel = h("select", {},
+        h("option", { value: "" }, pkg ? `Active version (${pkg.active_version})` : "Active version"),
+        ...(pkg?.versions || []).map((v) => h("option", { value: v.version }, `Pin ${v.version}`)));
+      verSel.value = tr.version || "";
+      verSel.addEventListener("change", () => { read(); tr.version = verSel.value; render(); });
+      extra = [h("label", { class: "field" }, h("span", {}, "Transition version"), verSel)];
+      const v = pkg?.versions.find((x) => x.version === (tr.version || pkg.active_version));
+      const schema = v?.schema?.properties ? withOrder(v.schema, v.schema_order, v.schema_json) : null;
+      if (schema) {
+        form = schemaForm(schema, tr.data || {});
+        read = () => { try { tr.data = form.getValue(); return true; } catch { return false; } };
       }
+    }
+    owner._readTransition = read;
+    sel.addEventListener("change", () => {
+      read();
+      const val = sel.value;
+      if (!val) delete owner.transition;
+      else if (val.startsWith("pkg:")) {
+        const id = val.slice(4);
+        const np = pkgById[id];
+        const nv = np?.versions.find((x) => x.version === np.active_version);
+        owner.transition = { kind: "package", package: id, version: "", data: schemaDefaults(nv?.schema) };
+      } else if (val === "crossfade") owner.transition = { kind: "crossfade", duration_ms: 800, entry: false };
+      else owner.transition = { kind: val };
       render();
     });
-    verSel.addEventListener("change", () => { layer._readTransition?.(); tr.version = verSel.value; render(); });
     return h("div", { class: "transition" },
       h("div", { class: "row" },
-        h("label", { class: "field" }, h("span", {}, "Between graphics"), pkgSel),
-        tr ? h("label", { class: "field" }, h("span", {}, "Transition version"), verSel) : null),
+        h("label", { class: "field" }, h("span", {}, isItem ? "Transition into this graphic" : "Between graphics"), sel),
+        ...extra),
       form);
   }
+
+  // A short name for a transition, for an item's summary line.
+  const transitionName = (tr) => {
+    const kind = tr.kind || (tr.package ? "package" : "sequence");
+    if (kind === "package") return pkgById[tr.package]?.name || tr.package;
+    return TRANSITION_KINDS.find(([k]) => k === kind)?.[1] || kind;
+  };
 
   function render() {
     syncData();
@@ -900,7 +938,7 @@ async function viewProgram(id) {
         h("label", { class: "field" }, h("span", {}, "Layer name"), h("input", { value: layer.name, onchange: (e) => (layer.name = e.target.value) })),
         h("label", { class: "field" }, h("span", {}, "Layer number (higher is in front)"), h("input", { type: "number", value: layer.layer, onchange: (e) => (layer.layer = Number(e.target.value)) })),
         h("button", { type: "button", class: "small danger", onclick: () => { p.layers.splice(p.layers.indexOf(layer), 1); render(); } }, "Remove layer")),
-      transitionEditor(layer),
+      transitionEditor(layer, false),
       layer.items.length ? null : h("p", { class: "muted small" }, "No graphics on this layer yet."),
       layer.items.map((it) => itemEditor(it, layer)),
       h("button", { type: "button", class: "small", style: "margin-top:10px", onclick: () => { layer.items.push({ package: "", version: "", duration: 30, data: {}, _open: true }); render(); } }, "Add graphic"))));
@@ -910,6 +948,7 @@ async function viewProgram(id) {
     for (const layer of p.layers) {
       layer._readTransition?.();
       for (const it of layer.items) {
+        it._readTransition?.();
         if (it._read && !it._read()) it._dataError = true;
       }
     }
@@ -923,7 +962,7 @@ async function viewProgram(id) {
     if (bad) return null;
     return { name: name.value, description: desc.value, layers: p.layers.map((l) => ({
       name: l.name, layer: l.layer, ...(l.transition ? { transition: l.transition } : {}),
-      items: l.items.map(({ _read, _dataError, _open, ...rest }) => rest) })) };
+      items: l.items.map(({ _read, _readTransition, _dataError, _open, ...rest }) => rest) })) };
   };
 
   const save = async () => {
