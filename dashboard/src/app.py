@@ -51,7 +51,12 @@ SESSION_TTL = 12 * 3600
 CMD_TTL = 7 * 86400
 SHOT_TTL = 14 * 86400
 PERF_TTL = 3 * 3600
-COMMANDS = {"reboot", "restart-player", "screenshot", "os-update", "resync", "profile", "fetch-file"}
+COMMANDS = {"reboot", "restart-player", "screenshot", "os-update", "resync", "profile", "fetch-file",
+            "bios-read", "bios-set"}
+# BIOS setting names and values go into the BIOS's "name,value,password;" WMI
+# strings, so no commas, semicolons or newlines.
+BIOS_TEXT_RE = re.compile(r"^[^,;\r\n\0]{1,512}$")
+SECRET_ARGS = ("upload_url", "token", "ice_servers", "password")
 PROFILE_RE = re.compile(r"^profile-[A-Za-z0-9._-]{1,100}\.json\.gz$")
 
 
@@ -280,10 +285,13 @@ def device_view(item, full=False):
             "content": status.get("content", {}),
             "errors": status.get("errors", []),
             "update": status.get("update"),
+            "hardware": status.get("hardware") or {},
         },
     }
     if full:
         v["status"] = status
+        bios = c.get(item["pk"], "BIOS")
+        v["bios"] = c.loads(bios["data"]) if bios else None
     return v
 
 
@@ -302,7 +310,7 @@ def get_device(req, did):
     c.update(item["pk"], "META", {"watch_until": c.now() + 90})
     v = device_view(item, full=True)
     cmds = c.query(item["pk"], "CMD#", forward=False, limit=30)
-    v["commands"] = [c.loads(x["data"]) for x in cmds]
+    v["commands"] = [public_command(c.loads(x["data"])) for x in cmds]
     return resp(200, v)
 
 
@@ -348,7 +356,8 @@ def bulk_devices(req):
                 raise HttpError(400, "no such program")
             item = c.update(item["pk"], "META", {"program_id": pid})
         if body.get("command"):
-            out.append(queue_command(did, body["command"], body.get("args") or {}, notify=False))
+            args = check_command(body["command"], body.get("args") or {})
+            out.append(queue_command(did, body["command"], args, notify=False))
         ring(item)
     return resp(200, {"ok": True, "commands": out})
 
@@ -370,7 +379,13 @@ def queue_command(did, ctype, args=None, ttl=3600, notify=True):
     c.put({"pk": f"DEVICE#{did}", "sk": f"CMD#{cid}", "data": c.dumps(cmd), "ttl": c.now() + CMD_TTL})
     if notify:
         ring(c.get(f"DEVICE#{did}"))
-    return cmd
+    return public_command(cmd)
+
+
+def public_command(cmd):
+    """A command as the browser sees it: no secrets (a BIOS password waiting
+    for the device, say)."""
+    return {**cmd, "args": {k: v for k, v in (cmd.get("args") or {}).items() if k not in SECRET_ARGS}}
 
 
 # ------------------------------------------------------------------ control sockets
@@ -410,24 +425,50 @@ def ring_where(pred):
     ring(*[i for i in c.by_kind("device") if i.get("ctl_conn") and pred(i)])
 
 
+def check_command(ctype, args):
+    """Validate and clean a command's arguments (single device or bulk)."""
+    if not isinstance(args, dict):
+        raise HttpError(400, "args must be an object")
+    if ctype == "os-update":
+        if args.get("version") and validate.slug(args["version"], "version"):
+            raise HttpError(400, "bad version")
+        return {"version": args["version"]} if args.get("version") else {}
+    if ctype == "profile":
+        secs = args.get("seconds", 20)
+        if not validate.is_int(secs) or not 5 <= secs <= 120:
+            raise HttpError(400, "profile length must be 5 to 120 seconds")
+        return {"seconds": secs}
+    if ctype == "fetch-file":
+        if not isinstance(args.get("name"), str) or not PROFILE_RE.match(args["name"]):
+            raise HttpError(400, "only profiles (profile-*.json.gz) can be downloaded")
+        return {"name": args["name"]}
+    if ctype == "bios-set":
+        changes = args.get("changes")
+        if not isinstance(changes, dict) or not 1 <= len(changes) <= 100:
+            raise HttpError(400, "changes must map 1 to 100 BIOS setting names to values")
+        for k, v in changes.items():
+            if not BIOS_TEXT_RE.match(k) or k.startswith(".") or "/" in k or len(k) > 128:
+                raise HttpError(400, f"bad BIOS setting name {k!r}")
+            if not isinstance(v, str) or not BIOS_TEXT_RE.match(v):
+                raise HttpError(400, f"{k}: values can't be empty or contain , ; or newlines")
+        out = {"changes": changes, "reboot": bool(args.get("reboot"))}
+        pw = args.get("password") or ""
+        if pw:
+            if not isinstance(pw, str) or len(pw) > 64 or not BIOS_TEXT_RE.match(pw):
+                raise HttpError(400, "the BIOS password can't contain , ; or newlines (64 characters at most)")
+            out["password"] = pw
+        return out
+    if ctype in COMMANDS:
+        return {}
+    return args
+
+
 @route("POST", "/api/devices/{did}/commands")
 def post_command(req, did):
     device_item(did)
     body = req.json()
-    args = body.get("args") or {}
-    if body.get("type") == "os-update" and args.get("version"):
-        if validate.slug(args["version"], "version"):
-            raise HttpError(400, "bad version")
-    if body.get("type") == "profile":
-        secs = args.get("seconds", 20)
-        if not validate.is_int(secs) or not 5 <= secs <= 120:
-            raise HttpError(400, "profile length must be 5 to 120 seconds")
-        args = {"seconds": secs}
-    if body.get("type") == "fetch-file":
-        if not isinstance(args.get("name"), str) or not PROFILE_RE.match(args["name"]):
-            raise HttpError(400, "only profiles (profile-*.json.gz) can be downloaded")
-        args = {"name": args["name"]}
-    return resp(200, queue_command(did, body.get("type"), args))
+    ctype = body.get("type")
+    return resp(200, queue_command(did, ctype, check_command(ctype, body.get("args") or {})))
 
 
 def cid_of(item):
@@ -665,6 +706,7 @@ def checkin(req):
             continue
         if cmd["expires"] < c.now():
             cmd["state"] = "expired"
+            cmd["args"] = {k: v for k, v in cmd["args"].items() if k not in SECRET_ARGS}
         else:
             if cmd["type"] == "screenshot":
                 key = f"screenshots/{did}/{c.now_ms()}.png"
@@ -681,10 +723,20 @@ def checkin(req):
             cmd["state"] = "sent"
             cmd["sent"] = c.now()
             commands.append({k: cmd[k] for k in ("id", "type", "args")})
-            cmd["args"] = {k: v for k, v in cmd["args"].items() if k not in ("upload_url", "token", "ice_servers")}
+            cmd["args"] = {k: v for k, v in cmd["args"].items() if k not in SECRET_ARGS}
         c.update(pk, x["sk"], {"data": c.dumps(cmd)})
 
     perf_ack = store_perf(pk, body.get("perf"))
+
+    # The device's BIOS settings, sent when they change (see the agent's
+    # bios_read). Kept in their own item: with the status they could pass
+    # DynamoDB's 400 KB item limit.
+    bios = body.get("bios")
+    if isinstance(bios, dict) and isinstance(bios.get("hash"), str) and len(bios["hash"]) <= 64:
+        data = c.dumps(bios)
+        if len(data) <= 300000:
+            c.put({"pk": pk, "sk": "BIOS", "data": data, "at": c.now()})
+            changes["bios_hash"] = bios["hash"]
 
     item = c.update(pk, "META", changes)
     out = {
@@ -693,6 +745,7 @@ def checkin(req):
         "commands": commands,
         "ws_url": WS_URL,
         "settings_rev": int(item.get("settings_rev", 0)),
+        "bios_hash": item.get("bios_hash", ""),
     }
     if perf_ack:
         out["perf_ack"] = perf_ack
