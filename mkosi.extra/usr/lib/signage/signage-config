@@ -295,7 +295,7 @@ def apply_display(cfg):
         # Outputs driven even with no monitor (see apply_forced_outputs).
         "force": list(d.get("force", [])),
         "force_mode": d.get("force_mode") or "1920x1080",
-        "gpu_performance": d.get("gpu_performance") or "high",
+        "gpu_performance": d.get("gpu_performance") or "auto",
     }
     write(RUN / "display.json", json.dumps(out, indent=2) + "\n")
     apply_forced_outputs(out["force"], out["force_mode"])
@@ -378,13 +378,13 @@ def apply_forced_outputs(force, fmode):
 
 
 def apply_gpu_performance(level):
-    """Pin the GPU's clocks (display.gpu_performance). Under "auto" the
-    M715q's Vega iGPU was measured 95% busy at 0.73 of its 1.25 GHz while
-    the player held 60 fps only some of the time: the driver's load
-    heuristic doesn't raise the clock for the compositor's short bursts.
-    "high" keeps the shader and memory clocks at their top level; the SMU's
-    temperature and power limits still apply, so it throttles rather than
-    overheats."""
+    """Set the GPU's clock policy (display.gpu_performance). "auto" (the
+    default) lets amdgpu pick the clock by load. "high" pins the shader clock
+    at its top level (1240 MHz on the M715q). Measured on two signs, high
+    made the CPU-heaviest graphic a third slower or worse (super-supporters
+    27 -> 18 fps): the APU's CPU and GPU share one power budget, and a
+    pinned GPU leaves the CPU less. Other graphics held 60 fps either way.
+    Writing "auto" also undoes a "high" set by an earlier config."""
     for f in sorted((SYSFS / "class/drm").glob("card[0-9]/device/power_dpm_force_performance_level")):
         try:
             now = f.read_text().strip()
