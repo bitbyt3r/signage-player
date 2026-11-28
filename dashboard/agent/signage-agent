@@ -40,6 +40,7 @@ import zipfile
 from pathlib import Path
 
 STATE = Path(os.environ.get("SIGNAGE_STATE", "/var/lib/signage"))
+SYSFS = Path(os.environ.get("SIGNAGE_SYSFS", "/sys"))
 RUN = Path(os.environ.get("SIGNAGE_RUN", "/run/signage"))
 AGENT = STATE / "agent"
 IDENTITY = AGENT / "identity.json"
@@ -186,13 +187,35 @@ def wayland_env():
     return dict(os.environ, XDG_RUNTIME_DIR=str(rd), WAYLAND_DISPLAY=socks[0].name)
 
 
+def ports():
+    """Every output the GPU has (DP-1, DP-2, DP-3 on an M715q), plugged in
+    or not, and whether signage-config forced it on ([display] force)."""
+    forced = read_json(RUN / "forced-outputs.json", {})
+    on = set(forced.get("outputs", []))
+    out = {}
+    for p in sorted(Path(SYSFS, "class/drm").glob("card*-*")):
+        name = p.name.split("-", 1)[1]
+        if name.startswith("Writeback") or name in out:
+            continue
+        try:
+            edid = len((p / "edid").read_bytes()) > 0
+        except OSError:
+            edid = False
+        out[name] = {"name": name, "status": _read(p / "status").strip() or "unknown",
+                     "forced": name in on, "edid": edid}
+    for name in forced.get("missing", []):
+        out.setdefault(name, {"name": name, "status": "missing", "forced": False, "edid": False})
+    return list(out.values())
+
+
 def displays():
+    res = {"ports": ports()}
     env = wayland_env()
     if not env:
-        return {"error": "no Wayland session (is the player running?)"}
+        return {**res, "error": "no Wayland session (is the player running?)"}
     r = run(["wlr-randr", "--json"], env=env, timeout=10)
     if r.returncode != 0:
-        return {"error": (r.stderr or "wlr-randr failed").strip()[:300]}
+        return {**res, "error": (r.stderr or "wlr-randr failed").strip()[:300]}
     outs = []
     try:
         for o in json.loads(r.stdout):
@@ -206,8 +229,8 @@ def displays():
                          "enabled": o.get("enabled"), "current": current if o.get("enabled") else "",
                          "transform": o.get("transform"), "scale": o.get("scale"), "modes": modes[:40]})
     except (ValueError, KeyError, TypeError) as e:
-        return {"error": f"couldn't read wlr-randr output: {e}"}
-    return {"outputs": outs}
+        return {**res, "error": f"couldn't read wlr-randr output: {e}"}
+    return {**res, "outputs": outs}
 
 
 def network():
@@ -261,6 +284,209 @@ def ntp():
         return {"synced": None}
 
 
+# ------------------------------------------------------------------ BIOS settings
+# Firmware settings through the kernel's firmware-attributes class: think-lmi
+# on Lenovo ThinkCentre/ThinkPad (the M715q among them), dell-wmi-sysman and
+# hp-bioscfg elsewhere. Each setting is a directory under
+# <driver>/attributes/ with type, current_value and possible_values; writing
+# current_value changes it (Lenovo saves it to the BIOS at once) and it takes
+# effect at the next reboot. A BIOS supervisor password, if set, is written to
+# <driver>/authentication/Admin/current_password first.
+
+FW_ATTRS = Path(os.environ.get("SIGNAGE_FW_ATTRS", "/sys/class/firmware-attributes"))
+DMI = Path(os.environ.get("SIGNAGE_DMI", "/sys/class/dmi/id"))
+# The WMI calls under these files use "name,value,password;" strings.
+BIOS_BAD = re.compile(r"[,;\r\n\0]")
+BOOT_ORDER_RE = re.compile(r"boot.?(order|sequence)", re.I)
+
+
+def _sys(path):
+    try:
+        return path.read_text(errors="replace").rstrip("\n")
+    except OSError:
+        return None
+
+
+def hardware():
+    out = {}
+    for key, f in (("vendor", "sys_vendor"), ("product", "product_name"), ("version", "product_version"),
+                   ("bios_version", "bios_version"), ("bios_date", "bios_date")):
+        v = _sys(DMI / f)
+        if v and v.strip() and v.strip().lower() not in ("to be filled by o.e.m.", "default string"):
+            out[key] = v.strip()
+    # Lenovo puts the marketing name ("ThinkCentre M715q") in product_version
+    # and the machine type ("10VG...") in product_name.
+    if out.get("vendor", "").upper() == "LENOVO" and out.get("version"):
+        out["model"] = out["version"]
+    else:
+        out["model"] = out.get("product", "")
+    return out
+
+
+def bios_driver():
+    try:
+        drivers = sorted(d for d in FW_ATTRS.iterdir() if (d / "attributes").is_dir())
+    except OSError:
+        return None
+    for d in drivers:
+        if d.name == "thinklmi":
+            return d
+    return drivers[0] if drivers else None
+
+
+def _order_choices(attr):
+    """Boot order settings are a ':'-separated list of devices; on Lenovo the
+    possible values are the devices (sometimes one ':'-joined string)."""
+    out = []
+    for v in [attr["value"]] + attr.get("options", []):
+        for x in v.split(":"):
+            if x and x not in out:
+                out.append(x)
+    return out
+
+
+def bios_read():
+    """What the firmware exposes, for the dashboard's BIOS panel."""
+    info = {"hardware": hardware(), "read_at": int(time.time())}
+    d = bios_driver()
+    if not d:
+        hw = info["hardware"]
+        info["available"] = False
+        info["reason"] = ("this firmware doesn't expose its settings to Linux" if FW_ATTRS.exists() or hw
+                          else "no firmware-attributes support")
+        if hw.get("vendor", "").upper() == "LENOVO":
+            info["reason"] = "the think-lmi driver didn't load (BIOS too old for WMI settings? updating the BIOS may help)"
+        return info
+    attrs = []
+    for a in sorted((d / "attributes").iterdir(), key=lambda p: p.name.lower()):
+        if not a.is_dir():
+            continue  # pending_reboot, save_settings, debug_cmd
+        value = _sys(a / "current_value")
+        if value is None:
+            continue
+        item = {"name": a.name, "type": _sys(a / "type") or "string", "value": value}
+        label = _sys(a / "display_name")
+        if label and label != a.name:
+            item["label"] = label[:200]
+        pv = _sys(a / "possible_values")
+        if pv:
+            item["options"] = [x for x in pv.split(";") if x][:200]
+        for k in ("default_value", "min_value", "max_value", "scalar_increment", "min_length", "max_length"):
+            v = _sys(a / k)
+            if v not in (None, ""):
+                item[k] = v
+        if BOOT_ORDER_RE.search(a.name) and item["type"] != "enumeration" and (":" in value or item.get("options")):
+            item["type"] = "boot-order"
+            item["choices"] = _order_choices(item)
+            item.pop("options", None)
+        attrs.append(item)
+    auth = {}
+    adir = d / "authentication"
+    for r in sorted(adir.iterdir()) if adir.is_dir() else []:
+        if r.is_dir():
+            auth[r.name] = {"enabled": _sys(r / "is_enabled") == "1"}
+            role = _sys(r / "role")
+            if role:
+                auth[r.name]["role"] = role
+    info.update(available=True, driver=d.name, attributes=attrs, auth=auth,
+                pending_reboot=_sys(d / "attributes" / "pending_reboot") == "1")
+    return info
+
+
+def bios_hash(info):
+    body = {k: v for k, v in info.items() if k != "read_at"}
+    return hashlib.sha256(json.dumps(body, sort_keys=True).encode()).hexdigest()[:16]
+
+
+BIOS_ERRNO = {
+    13: "access denied (wrong BIOS supervisor password?)",   # EACCES
+    1: "refused by the BIOS",                                # EPERM
+    22: "invalid value",                                     # EINVAL
+    95: "the BIOS doesn't allow changing this from the OS",  # EOPNOTSUPP
+    16: "BIOS busy",                                         # EBUSY
+}
+
+
+def bios_set(changes, password=""):
+    """Write settings. Returns (ok, output lines)."""
+    d = bios_driver()
+    if not d:
+        return False, "this device's firmware doesn't expose BIOS settings to Linux"
+    if not isinstance(changes, dict) or not changes:
+        return False, "no settings to change"
+    current = {a["name"]: a for a in bios_read().get("attributes", [])}
+    todo, errors = [], []
+    for name, value in changes.items():
+        a = current.get(name)
+        if a is None:
+            errors.append(f"{name}: no such setting on this device")
+            continue
+        if not isinstance(value, str) or BIOS_BAD.search(value) or BIOS_BAD.search(name) or not value:
+            errors.append(f"{name}: bad value {value!r}")
+            continue
+        if a["type"] == "enumeration" and a.get("options") and value not in a["options"]:
+            errors.append(f"{name}: {value!r} isn't one of {', '.join(a['options'])}")
+            continue
+        if a["type"] == "boot-order":
+            items = value.split(":")
+            if len(set(items)) != len(items) or not set(items) <= set(a["choices"]):
+                errors.append(f"{name}: {value!r} isn't an ordering of {', '.join(a['choices'])}")
+                continue
+        if a["type"] == "integer":
+            try:
+                n = int(value)
+                if ("min_value" in a and n < int(a["min_value"])) or ("max_value" in a and n > int(a["max_value"])):
+                    raise ValueError
+            except ValueError:
+                errors.append(f"{name}: {value!r} is out of range")
+                continue
+        if value != a["value"]:
+            todo.append((name, a["value"], value))
+    if errors:
+        return False, "nothing changed:\n" + "\n".join(errors)
+    if not todo:
+        return True, "all settings already have those values"
+    admin = d / "authentication" / "Admin"
+    if _sys(admin / "is_enabled") == "1" and not password:
+        return False, "a BIOS supervisor password is set on this device: enter it to change settings"
+    if password and (BIOS_BAD.search(password) or len(password) > 64):
+        return False, "the BIOS password has characters the BIOS interface can't take (, ; or a newline)"
+    out, saved, ok = [], [], True
+    pw_file = admin / "current_password"
+    try:
+        if password:
+            pw_file.write_text(password)
+        for name, old, new in todo:
+            try:
+                (d / "attributes" / name / "current_value").write_text(new)
+                saved.append((name, new))
+                out.append(f"{name}: {old} -> {new}")
+            except OSError as e:
+                ok = False
+                out.append(f"{name}: failed, {BIOS_ERRNO.get(e.errno, e.strerror or str(e))}")
+                if e.errno == 13:
+                    # Lenovo BIOSes lock WMI changes until a reboot after a few
+                    # wrong passwords: don't burn the tries on the rest.
+                    out.append("stopped there so a wrong password isn't tried again")
+                    break
+    except OSError as e:
+        return False, f"couldn't give the BIOS the password: {e.strerror or e}"
+    finally:
+        if password:
+            try:
+                pw_file.write_text("")
+            except OSError:
+                pass
+    after = {a["name"]: a["value"] for a in bios_read().get("attributes", [])}
+    for name, new in saved:
+        if after.get(name) != new:
+            ok = False
+            out.append(f"{name}: reads back as {after.get(name)!r}")
+    if saved:
+        out.append("saved; takes effect at the next reboot")
+    return ok, "\n".join(out)
+
+
 def status(st):
     osr = os_release()
     try:
@@ -312,6 +538,7 @@ def status(st):
         "update": st.get("update"),
         "renderer": (read_json(RUN / "perf.json", {}) or {}).get("renderer"),
         "profiles": list_profiles(),
+        "hardware": hardware(),
     }
 
 
@@ -700,7 +927,20 @@ def stream_session(args):
             [SIGNAGE_STREAM, json.dumps(cfg)], env=env, text=True,
             stdin=subprocess.PIPE, stdout=subprocess.PIPE, stderr=None)
     done = threading.Event()
+    # Set once the browser heartbeats over the peer connection itself: the
+    # stream then no longer needs the relay, which can drop (API Gateway's
+    # 2-hour limit, a network blip on either end) without ending the video.
+    watched = threading.Event()
     reason = ["stream ended"]
+    ws_up = [True]
+
+    def ws_send(line):
+        if not ws_up[0]:
+            return
+        try:
+            ws.send(line)
+        except OSError:
+            ws_up[0] = False
 
     def pump_out():
         # signage-stream's messages (offer, info, errors) go to the browser.
@@ -714,19 +954,16 @@ def stream_session(args):
                 continue
             if m.get("t") in ("error", "ended"):
                 reason[0] = m.get("message") or m.get("reason") or reason[0]
-            try:
-                ws.send(line)
-            except OSError:
-                break
+            elif m.get("t") == "watchdog":
+                watched.set()
+                continue
+            ws_send(line)
         done.set()
         ws.close()
 
     def keepalive():
-        while not done.wait(60):
-            try:
-                ws.send('{"t":"ping"}')
-            except OSError:
-                break
+        while not done.wait(60) and ws_up[0]:
+            ws_send('{"t":"ping"}')
 
     threading.Thread(target=pump_out, daemon=True).start()
     threading.Thread(target=keepalive, daemon=True).start()
@@ -740,6 +977,9 @@ def stream_session(args):
             except ValueError:
                 continue
             if m.get("t") in ("answer", "stop"):
+                # After a stop, keep relaying until signage-stream says it ended.
+                if m["t"] == "stop":
+                    watched.clear()
                 proc.stdin.write(json.dumps(m) + "\n")
                 proc.stdin.flush()
             elif m.get("t") == "closed":
@@ -747,8 +987,11 @@ def stream_session(args):
     except (OSError, ConnectionError):
         pass
     finally:
-        done.set()
+        ws_up[0] = False
         ws.close()
+        if watched.is_set() and not done.is_set():
+            log("live view: relay connection gone; the stream carries on while the viewer heartbeats")
+            done.wait()
         try:
             proc.stdin.write('{"t":"stop","reason":"viewer closed"}\n')
             proc.stdin.close()
@@ -978,6 +1221,9 @@ class Agent:
         self.control = Control(self.wake.set)
         self.syncing = False
         self.sync_next = None
+        self.bios = None          # bios_read(), refreshed in the background
+        self.bios_at = 0
+        self.bios_lock = threading.Lock()
 
     # ---- status files for the on-screen overlay (/run/signage, no secrets)
 
@@ -1218,7 +1464,7 @@ class Agent:
     def command(self, cmd):
         cid, ctype, args = cmd["id"], cmd["type"], cmd.get("args") or {}
         log(f"command {ctype} ({cid})")
-        if ctype in ("terminal", "stream", "os-update", "profile", "fetch-file"):
+        if ctype in ("terminal", "stream", "os-update", "profile", "fetch-file", "bios-set", "bios-read"):
             threading.Thread(target=self._threaded, args=(cid, ctype, args), daemon=True).start()
             return
         try:
@@ -1250,6 +1496,18 @@ class Agent:
                 self.result(cid, ok, out)
             elif ctype == "profile":
                 self.profile(cid, args)
+            elif ctype == "bios-read":
+                info = self.refresh_bios()
+                self.result(cid, True, f"read {len(info.get('attributes', []))} settings" if info.get("available")
+                            else f"no BIOS settings: {info.get('reason', '')}")
+            elif ctype == "bios-set":
+                with self.bios_lock:
+                    ok, out = bios_set(args.get("changes"), str(args.get("password") or ""))
+                self.refresh_bios()
+                self.result(cid, ok, out)
+                if ok and args.get("reboot") and "takes effect" in out:
+                    self.reboot_requested = True
+                    self.wake.set()
             elif ctype == "fetch-file":
                 name = str(args.get("name", ""))
                 if not PROFILE_RE.match(name) or not (PROFILES / name).is_file():
@@ -1354,6 +1612,28 @@ class Agent:
             pass
         return True, f"{len(r.stdout)} bytes"
 
+    # ---- BIOS settings
+
+    def refresh_bios(self):
+        with self.bios_lock:
+            try:
+                info = bios_read()
+            except Exception as e:
+                info = {"available": False, "reason": f"{type(e).__name__}: {e}", "hardware": hardware(),
+                        "read_at": int(time.time())}
+            info["hash"] = bios_hash(info)
+            self.bios, self.bios_at = info, time.time()
+        self.wake.set()
+        return info
+
+    def maybe_refresh_bios(self):
+        """Reading every setting is one WMI call each (a few seconds on a
+        ThinkCentre), so it runs in the background, at start and every 30 min."""
+        if time.time() - self.bios_at < 1800:
+            return
+        self.bios_at = time.time()
+        threading.Thread(target=self.refresh_bios, daemon=True, name="bios").start()
+
     # ---- main loop
 
     def checkin(self, url, ident):
@@ -1371,6 +1651,9 @@ class Agent:
             body["perf"] = perf
         if self.st.get("force_verify"):
             body["content_rev"] = ""
+        bios = self.bios
+        if bios and bios["hash"] != self.st.get("bios_acked"):
+            body["bios"] = bios
         try:
             return http_json(f"{url}/device/checkin", body,
                              auth=f"Device {ident['device_id']}:{ident['token']}")
@@ -1422,6 +1705,10 @@ class Agent:
         if ident and ws_url.startswith(("wss://", "ws://")):
             self.control.set_target(ws_url, ident["device_id"], ident["token"])
         self.perf.ack(resp.get("perf_ack"))
+        if self.bios:
+            # The dashboard says which BIOS report it holds; resend if it isn't
+            # ours. (An older dashboard doesn't answer: don't resend forever.)
+            self.st["bios_acked"] = resp.get("bios_hash", self.bios["hash"])
         if self.st.pop("rollback", None):
             log("dashboard reachable after the network change; keeping it")
         if "settings" in resp:
@@ -1445,6 +1732,7 @@ class Agent:
                 continue
             if self.failures == 0 and not self.st.get("last_ok"):
                 self.write_agent_status("connecting")
+            self.maybe_refresh_bios()
             try:
                 ident = self.identity(url, token)
                 resp = self.checkin(url, ident)

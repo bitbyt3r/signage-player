@@ -252,10 +252,36 @@ for the pings. Wakes themselves are a message each.
   one to show; the pointer still moves over all of them. Rotated screens are
   turned upright using the device's rotation setting; *Rotate* corrects it
   if one comes out sideways. Mouse and keyboard arrive as a virtual USB
-  tablet and keyboard, which disappear when the view closes. Needs OS
-  0.3.5 or later (0.3.4 has it too, but on players updated to it rather
+  tablet and keyboard, which disappear when the view closes. If the
+  connection drops or the picture freezes, the viewer reconnects by itself
+  (up to five tries). Once the video is up, the relay WebSocket can drop
+  without ending it: the browser sends the device a heartbeat over the video
+  connection, and the device stops about 20 seconds after the heartbeats
+  stop (that needs OS 0.3.7). Needs OS 0.3.5 or later (0.3.4 has it too, but on players updated to it rather
   than installed with it, ffmpeg can't start); see *Live view through
   strict networks* if it can't connect.
+- **BIOS settings**: on a device page, the firmware settings the device's
+  BIOS exposes to Linux, read by the agent through the kernel's
+  firmware-attributes class (`/sys/class/firmware-attributes/`): think-lmi
+  on Lenovo ThinkCentres such as the M715q, and also Dell and HP business
+  machines. Boot order, power on after AC loss, Wake on LAN, wake-up alarms,
+  boot mode, Secure Boot and the like are listed first; *More settings* has
+  the rest with a filter. Boot order is a list you reorder, with devices it
+  shouldn't boot from set aside. *Apply* sends only what you changed; the
+  agent checks every name and value against the device's own list before
+  writing anything, and changes take effect at the next reboot (tick
+  *Reboot after applying*, or reboot later). If a BIOS supervisor password
+  is set, the panel asks for it: it goes to the device with that one
+  command, is handed to the kernel for the write and cleared, and is
+  removed from the command history once the device has it (it is never
+  shown back in the browser). After a wrong password the agent stops
+  rather than trying the remaining settings, since Lenovo BIOSes lock
+  changes until a reboot after a few wrong tries. *Also apply to other …
+  devices* sends the same changes to other devices of the same model. The
+  device re-reads its settings every 30 minutes, after a change, and on
+  *Read again*. A machine whose BIOS doesn't offer this (or whose think-lmi
+  driver doesn't load, usually a BIOS too old for Lenovo's WMI interface)
+  says so on the panel.
 - **Terminal**: a root shell on the device, in the browser. The device opens
   the connection when asked (straight away with a control socket, otherwise
   within a few seconds while you have its page
@@ -471,6 +497,9 @@ shows nothing.
   end to end by WebRTC (DTLS-SRTP), and the device only accepts a session
   the dashboard created for it. TURN credentials are short-lived and are
   removed from the command history once the device has them.
+- A BIOS supervisor password typed on a device page is stored only with
+  its pending command (at most an hour, until the device fetches it) and
+  then removed from the command record.
 - Screenshots, packages and images are in a private bucket and reached
   through short-lived presigned URLs.
 - Pearl passwords are kept like saved WiFi passwords: in DynamoDB, sent only

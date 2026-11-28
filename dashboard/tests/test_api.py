@@ -141,7 +141,8 @@ def test_settings_validation_and_delivery(aws):
     s, d = call("PATCH", f"/api/devices/{did}", {"settings": {"bogus": {}}}, token)
     assert s == 400
     good = {"device": {"name": "lobby-left", "timezone": "America/Chicago"},
-            "display": {"rotation": 90, "mode": "1920x1080@60", "scale": 1},
+            "display": {"rotation": 90, "mode": "1920x1080@60", "scale": 1,
+                        "force": ["DP-2", "DP-3"], "force_mode": "1920x1080"},
             "network": {"wifi": [{"ssid": "MAGFest", "psk": "supersecret", "priority": 5}]},
             "ntp": {"servers": ["10.0.0.1"]}}
     s, d = call("PATCH", f"/api/devices/{did}", {"settings": good}, token)

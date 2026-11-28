@@ -242,6 +242,33 @@ Fill cost grows with the pixels: two 1080p screens are about half the
 arch's output, but two 4K screens are twice it, so heavy graphics may not
 hold 60 fps there.
 
+### Outputs with no monitor
+
+`[display] force = ["DP-1", "DP-2", "DP-3"]` drives those outputs even with
+nothing plugged in, as if a `force_mode` monitor (`1280x720`, `1920x1080`
+(the default), `2560x1440` or `3840x2160`) were there: for capture cards,
+switchers and LED controllers that don't answer for their screen, or a
+screen plugged in after boot. The dashboard's device page lists every
+output the GPU has, plugged in or not, with a Force on box for each.
+
+The kernel's usual switch, `video=DP-1:e drm.edid_firmware=...`, goes on
+the command line, which is baked into the signed UKI. So `signage-config`
+does the same at run time, as root, whenever it applies the config:
+
+1. It sets `/sys/module/drm/parameters/edid_firmware` to
+   `DP-1:edid/signage-1920x1080.bin,...`. amdgpu turns a forced port back
+   off unless it has an EDID, and the debugfs `edid_override` is blocked by
+   Secure Boot's lockdown. The EDIDs are written into
+   `/usr/lib/firmware/edid/` at build time by `scripts/make-edid.py`; their
+   monitor name is "Forced 1080p" and so on.
+2. It writes `on` to `/sys/class/drm/card*-DP-1/status`, which forces the
+   connector connected and sends a hotplug event, and `detect` to outputs
+   it forced before but no longer should.
+
+It records what it did in `/run/signage/forced-outputs.json`, which the
+agent reports. The pretend EDID wins over a real monitor's, so a forced
+output always runs at `force_mode`, monitor or not.
+
 The player reads `display.json` when it starts and on every poll (2 s). If
 the layout changes, it reloads the page. `?layout=screen` or
 `?layout=arch` overrides the file, for testing on a desktop. `?debug=1`

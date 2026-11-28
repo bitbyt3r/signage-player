@@ -47,8 +47,16 @@ rotation = 0
 # the connectors left to right. Other outputs are turned off, and mode,
 # rotation and scale apply to each one. Only with the screen layout.
 # The M715q has two DisplayPort outputs (DP-1, DP-2) and, on some units,
-# a third port module.
+# a third port module (DP-3).
 # span = ["DP-1", "DP-2"]
+# Drive these outputs even with no monitor plugged in, as if a monitor of
+# force_mode were there: for a capture card, a video switcher or an LED
+# controller that doesn't answer for its screen, or a screen plugged in
+# after boot. A forced output always runs at force_mode, even when a real
+# monitor is plugged into it. The dashboard lists every output.
+# force = ["DP-1", "DP-2", "DP-3"]
+# The pretend monitor: "1280x720", "1920x1080", "2560x1440" or "3840x2160".
+# force_mode = "1920x1080"
 
 [player]
 # The player plays whatever program the dashboard assigns. With no program

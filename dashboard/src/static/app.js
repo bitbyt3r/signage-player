@@ -3,6 +3,7 @@ import { gzImageStream, imageStream, saveStream } from "./image.js";
 import { initParams, overrideForm, schemaForm, withOrder } from "./params.js";
 import { initLive, openLive } from "./live.js";
 import { initPerf, perfPanel } from "./perf.js";
+import { biosPanel, initBios } from "./bios.js";
 import { initPearls, viewMultiview, viewPearl, viewPearls } from "./pearls.js";
 import { initPreview, previewPanel } from "./preview.js";
 import { bundledZips, listZip, readEntry } from "./zip.js";
@@ -11,6 +12,7 @@ const $main = document.getElementById("main");
 // (h and api are function declarations below, so they're hoisted.)
 initParams({ h, api });
 initPerf({ h, api });
+initBios({ h, api, toast });
 initLive({ h, api, toast });
 initPreview({ h, api });
 // (setView and every are hoisted function declarations too.)
@@ -300,6 +302,27 @@ function settingsForm(dev, onSave) {
   layout.addEventListener("change", drawSpan);
   drawSpan();
 
+  // Every output the device has, plugged in or not, each with a "force on"
+  // box: a forced output runs as if a monitor of force_mode were there.
+  const ports = devicePorts(dev);
+  const baseForce = base.display?.force || [];
+  const forceStart = s.display?.force ?? baseForce;
+  for (const n of forceStart) if (!ports.some((p) => p.name === n)) ports.push({ name: n, status: "unknown" });
+  const forceBoxes = new Map(ports.map((p) => [p.name, h("input", { type: "checkbox", checked: forceStart.includes(p.name), "aria-label": `Force ${p.name} on` })]));
+  const forceMode = h("select", {}, h("option", { value: "" }, `(stick: ${base.display?.force_mode || "1920x1080"})`),
+    FORCE_MODES.map((m) => h("option", { value: m }, m)));
+  forceMode.value = s.display?.force_mode || "";
+  const portTable = h("div", { class: "table-wrap" }, h("table", { class: "ports" },
+    h("thead", {}, h("tr", {}, h("th", {}, "Output"), h("th", {}, "Status"), h("th", {}, "Showing"), h("th", {}, "Force on"))),
+    h("tbody", {}, ports.map((p) => {
+      const o = outputs.find((x) => x.name === p.name);
+      return h("tr", {},
+        h("td", { class: "mono" }, p.name),
+        h("td", { style: "white-space:nowrap" }, portStatus(p)),
+        h("td", { class: "small" }, o ? [o.description ? h("span", { class: "muted" }, `${o.description} · `) : "", o.current || "off"] : h("span", { class: "muted" }, "—")),
+        h("td", {}, forceBoxes.get(p.name)));
+    }))));
+
   const ntpOn = h("input", { type: "checkbox", checked: s.ntp?.servers !== undefined });
   const ntp = h("input", { value: (s.ntp?.servers || []).join(", "), placeholder: "ntp1.venue.lan, 10.0.0.1" });
 
@@ -351,6 +374,9 @@ function settingsForm(dev, onSave) {
     if (output.value) disp.output = output.value;
     if (scale.value !== "") disp.scale = Number(scale.value);
     if (span.length) disp.span = [...span];
+    const forced = [...forceBoxes].filter(([, cb]) => cb.checked).map(([n]) => n);
+    if (s.display?.force !== undefined || !sameSet(forced, baseForce)) disp.force = forced;
+    if (forceMode.value) disp.force_mode = forceMode.value;
     if (Object.keys(disp).length) out.display = disp;
     if (ntpOn.checked) out.ntp = { servers: ntp.value.split(/[\s,]+/).filter(Boolean) };
     if (wifiOn.checked) {
@@ -386,6 +412,10 @@ function settingsForm(dev, onSave) {
     h("label", { class: "field" }, h("span", {}, "Output"), output),
     h("label", { class: "field" }, h("span", {}, "Scale"), scale)),
   h("div", { class: "field span-field" }, h("span", {}, "Span monitors (one page across several, left to right)"), spanBox, spanHint),
+  h("h3", {}, "Outputs"),
+  h("p", { class: "muted small" }, "Force an output on to drive it with nothing plugged in, as if a monitor of the forced resolution were there (for capture cards, switchers, or a screen plugged in later). A forced output always runs at that resolution, even with a real monitor on it."),
+  portTable,
+  h("div", { class: "fields" }, h("label", { class: "field" }, h("span", {}, "Forced resolution"), forceMode)),
   h("h3", {}, "Network"),
   h("label", { class: "check" }, wifiOn, "Replace the stick's WiFi networks with these"),
   wifiRows,
@@ -397,14 +427,43 @@ function settingsForm(dev, onSave) {
   h("button", { class: "primary", type: "submit" }, "Save settings"));
 }
 
+// Pretend monitors a forced output can be (signage-config FORCE_MODES).
+const FORCE_MODES = ["1280x720", "1920x1080", "2560x1440", "3840x2160"];
+
+const sameSet = (a, b) => a.length === b.length && a.every((x) => b.includes(x));
+
+// The device's outputs, plugged in or not. Older agents only report what
+// wlr-randr sees (plugged in); with nothing reported, assume the M715q's
+// three DisplayPorts.
+function devicePorts(dev) {
+  const d = dev.summary?.display || {};
+  if (d.ports?.length) return d.ports.map((p) => ({ ...p }));
+  const names = (d.outputs || []).map((o) => o.name);
+  for (const n of ["DP-1", "DP-2", "DP-3"]) if (!names.includes(n)) names.push(n);
+  return names.sort().map((name) => ({ name, status: (d.outputs || []).some((o) => o.name === name) ? "connected" : "unknown" }));
+}
+
+function portStatus(p) {
+  if (p.forced) return h("span", { class: "ok" }, "● forced on");
+  if (p.status === "connected") return h("span", { class: "ok" }, "● monitor connected");
+  if (p.status === "disconnected") return h("span", { class: "muted" }, "○ nothing plugged in");
+  if (p.status === "missing") return h("span", { class: "bad" }, "no such output");
+  return h("span", { class: "muted" }, "unknown");
+}
+
 function statusPanel(dev, command) {
   const st = dev.status || {};
   const sum = dev.summary;
   const net = sum.network || {};
   const ntp = sum.ntp || {};
   const content = sum.content || {};
-  const disp = (sum.display?.outputs || []).map((o) =>
-    `${o.name}: ${o.current || "off"}${o.transform && o.transform !== "normal" ? ` rot ${o.transform}` : ""}`).join(", ");
+  const outs = sum.display?.outputs || [];
+  const disp = (sum.display?.ports?.length ? sum.display.ports : outs).map((p) => {
+    const o = outs.find((x) => x.name === p.name);
+    const what = o ? `${o.current || "off"}${o.transform && o.transform !== "normal" ? ` rot ${o.transform}` : ""}`
+      : p.status === "disconnected" ? "nothing plugged in" : p.status || "off";
+    return `${p.name}: ${what}${p.forced ? " (forced)" : ""}`;
+  }).join(", ");
   return h("dl", { class: "kv" },
     h("dt", {}, "Status"), h("dd", {}, h("span", { class: `dot ${dev.online ? "on" : "off"}` }), dev.online ? "online" : "offline", ` · checked in ${ago(dev.last_seen)}`,
       dev.online && dev.instant ? h("span", { class: "muted", title: "Connected to the dashboard's WebSocket: commands and changes reach it immediately" }, " · instant") : ""),
@@ -415,6 +474,8 @@ function statusPanel(dev, command) {
     h("dt", {}, "Network"), h("dd", {}, net.type === "wifi" ? `WiFi "${net.ssid || "?"}" ${net.signal ?? "?"}%` : net.type || "?", net.interface ? h("span", { class: "muted" }, ` (${net.interface})`) : ""),
     h("dt", {}, "Addresses"), h("dd", { class: "mono" }, (sum.addresses || []).join(", ") || "none", dev.ip ? h("div", { class: "muted" }, `public ${dev.ip}`) : ""),
     h("dt", {}, "MAC"), h("dd", { class: "mono" }, dev.mac),
+    sum.hardware?.model ? [h("dt", {}, "Hardware"), h("dd", {}, sum.hardware.model,
+      sum.hardware.bios_version ? h("span", { class: "muted" }, ` · BIOS ${sum.hardware.bios_version}`) : "")] : null,
     h("dt", {}, "Clock"), h("dd", {}, clockText(dev), ntp.source ? h("span", { class: "muted" }, ` · NTP ${ntp.source}, offset ${((ntp.offset || 0) * 1000).toFixed(1)} ms`) : ""),
     h("dt", {}, "Display"), h("dd", { class: "mono" }, disp || "unknown"),
     h("dt", {}, "Player"), h("dd", {}, sum.player || "?"),
@@ -441,13 +502,17 @@ async function viewDevice(id) {
   const termBox = h("div");
   const liveBox = h("div");
   let lastShotCmd = null;
+  let bios = null;
 
   const title = h("h1");
   const renderHead = () => {
     title.replaceChildren(h("span", { class: `dot ${dev.online ? "on" : "off"}` }), dev.name);
     statusBox.replaceChildren(statusPanel(dev, command));
+    bios?.update(dev);
     cmdBox.replaceChildren(...dev.commands.map((cmd) => h("tr", {},
-      h("td", {}, cmd.type, cmd.args?.version ? ` ${cmd.args.version}` : "", cmd.args?.seconds ? ` ${cmd.args.seconds}s` : "", cmd.file || cmd.args?.name ? h("div", { class: "muted small mono" }, cmd.file || cmd.args.name) : ""),
+      h("td", {}, cmd.type, cmd.args?.version ? ` ${cmd.args.version}` : "", cmd.args?.seconds ? ` ${cmd.args.seconds}s` : "", cmd.file || cmd.args?.name ? h("div", { class: "muted small mono" }, cmd.file || cmd.args.name) : "",
+        cmd.args?.changes ? h("div", { class: "muted small mono", style: "overflow-wrap:anywhere" },
+          Object.entries(cmd.args.changes).map(([k, v]) => `${k}=${v}`).join(", "), cmd.args.reboot ? " + reboot" : "") : ""),
       h("td", { class: cmd.state === "failed" ? "bad" : cmd.state === "done" ? "ok" : "muted" }, cmd.state),
       h("td", { title: new Date(cmd.created * 1000).toLocaleString() }, ago(cmd.created)),
       h("td", {}, (cmd.type === "profile" || cmd.type === "fetch-file") && cmd.state === "done"
@@ -571,6 +636,7 @@ async function viewDevice(id) {
     onchange: async (e) => { await api("PATCH", `/api/devices/${id}`, { notes: e.target.value }); toast("Notes saved"); } });
   notes.value = dev.notes || "";
 
+  bios = biosPanel(dev, { command, deviceId: id });
   renderHead();
   loadShots();
   setView(
@@ -607,7 +673,8 @@ async function viewDevice(id) {
         h("div", { class: "panel" }, h("h2", {}, "Settings"), settingsForm(dev, async (settings) => {
           dev = { ...dev, ...(await api("PATCH", `/api/devices/${id}`, { settings })) };
           toast("Saved; the device applies it at its next check-in");
-        }))),
+        })),
+        h("div", { class: "panel" }, h("h2", {}, "BIOS settings"), bios)),
       h("div", {},
         h("div", { class: "panel" }, h("h2", {}, "Status"), statusBox),
         h("div", { class: "panel" }, h("h2", {}, "Commands"), h("div", { class: "table-wrap" }, h("table", {},
@@ -1168,6 +1235,10 @@ async function viewImages() {
   const mode = h("input", { placeholder: "monitor default, e.g. 1920x1080@60", value: defaults.display?.mode || "" });
   const rot = h("select", {}, [0, 90, 180, 270].map((r) => h("option", { value: r }, `${r}°`)));
   rot.value = String(defaults.display?.rotation ?? 0);
+  // The M715q's DisplayPorts, driven even with no monitor plugged in.
+  const stickForce = ["DP-1", "DP-2", "DP-3"].map((n) => [n, h("input", { type: "checkbox", checked: (defaults.display?.force || []).includes(n) })]);
+  const stickForceMode = h("select", {}, FORCE_MODES.map((m) => h("option", { value: m }, m)));
+  stickForceMode.value = defaults.display?.force_mode || "1920x1080";
   const ntp = h("input", { placeholder: "optional, comma separated", value: (defaults.ntp?.servers || []).join(", ") });
   const countdown = h("input", { type: "number", min: 0, max: 600, value: defaults.countdown ?? 15 });
   const mok = h("input", { value: defaults.mok_password || "signage", title: "Typed once into the blue MokManager screen on the first boot after install" });
@@ -1237,7 +1308,11 @@ async function viewImages() {
   const stickBody = () => ({
     device: { timezone: tz.value, ...(name.value.trim() ? { name: name.value.trim() } : {}) },
     ntp: { servers: ntp.value.split(/[\s,]+/).filter(Boolean) },
-    display: { rotation: Number(rot.value), ...(mode.value.trim() ? { mode: mode.value.trim() } : {}) },
+    display: (() => {
+      const force = stickForce.filter(([, cb]) => cb.checked).map(([n]) => n);
+      return { rotation: Number(rot.value), ...(mode.value.trim() ? { mode: mode.value.trim() } : {}),
+        ...(force.length ? { force, force_mode: stickForceMode.value } : {}) };
+    })(),
     countdown: Number(countdown.value || 0),
     mok_password: mok.value || "signage",
     dashboard_url: dashUrl.value.trim(),
@@ -1358,6 +1433,8 @@ async function viewImages() {
           h("label", { class: "field" }, h("span", {}, "Time zone"), tz),
           h("label", { class: "field" }, h("span", {}, "Resolution"), mode),
           h("label", { class: "field" }, h("span", {}, "Rotation"), rot),
+          h("div", { class: "field" }, h("span", { title: "Drive these outputs even with no monitor plugged in, as if a monitor of this resolution were there" }, "Force on (no monitor)"),
+            h("div", { class: "row" }, stickForce.map(([n, cb]) => h("label", { class: "check" }, cb, n)), stickForceMode)),
           h("label", { class: "field" }, h("span", {}, "NTP servers"), ntp),
           h("label", { class: "field" }, h("span", {}, "Install countdown (seconds)"), countdown),
           h("label", { class: "field" }, h("span", {}, "Secure Boot enrollment password"), mok),
