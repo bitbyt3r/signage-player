@@ -130,7 +130,7 @@ swap above.
 |---|---|
 | `sequence` (default) | The old graphic's out-animation, then the new graphic's in-animation (the plain swap above). |
 | `overlap` | The new graphic is loaded out of sight while the old one stays up, then the old one's `stopAction()` and the new one's `playAction()` start in the same task, so the two graphics' own animations run together. |
-| `crossfade` | The new graphic is loaded out of sight, started with `playAction({skipAnimation: true})` (or with its in-animation if `entry` is true) and faded in over the old one for `duration_ms` (default 800, at most 10000). The old one is then hidden and stopped with `skipAnimation`. |
+| `crossfade` | The new graphic is loaded out of sight, started at opacity 0.01 with `playAction({skipAnimation: true})` (or with its in-animation if `entry` is true), given three frames to draw its first frame, then faded in over the old one for `duration_ms` (default 800, at most 10000) while the old one fades out. The old one is then hidden and stopped with `skipAnimation`. |
 | `package` | A transition package covers the swap (`{package, version, url, manifest, main, data}` like an item), below. |
 
 A spec with a `package` and no `kind` is a `package` one. An item's
@@ -139,7 +139,10 @@ no URL) falls back to the layer's, and that to `sequence`. If the new
 graphic fails to load, the old one animates out on its own.
 
 `overlap` and `crossfade` run both graphics at once for the length of the
-transition, so the frame budget has to fit both. The fade animates
+transition, so the frame budget has to fit both, and the new graphic's
+`load()` and first frames happen while the old one is still on screen. On
+an M715q the blend itself costs little; what shows is the incoming
+graphic's own start-up (see "Performance stats" to measure it). The fade animates
 `opacity` on the graphic elements (on the compositor); the animations are
 removed when it ends so nothing stays promoted. A graphic is
 `visibility: hidden` from when it is created until its `playAction()`.

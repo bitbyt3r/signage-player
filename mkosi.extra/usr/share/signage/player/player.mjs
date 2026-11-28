@@ -105,6 +105,12 @@ async function createGraphic(item) {
     return { els: ROOTS.map(() => document.createElement(tag)), manifest, defaults };
 }
 
+const FADE_FROM = 0.01;
+const nextFrames = (n) => new Promise((resolve) => {
+    const step = () => (--n <= 0 ? resolve() : requestAnimationFrame(step));
+    requestAnimationFrame(step);
+});
+
 // Run an action on every copy of a graphic at once (called in the same
 // task, so animations they start share a start time) and wait for all.
 const all = (els, fn) => Promise.all(els.map((el) => fn(el)));
@@ -318,10 +324,14 @@ class LayerRunner {
             }
             const ms = spec.duration_ms;
             const opts = { duration: ms, easing: "ease-in-out", fill: "forwards" };
-            for (const el of g.els) el.style.opacity = "0";
+            // Start the new graphic all but transparent (not 0, which may not
+            // be painted), so its first frames, with their layout, image
+            // decodes and rasterising, are done before the fade begins.
+            for (const el of g.els) el.style.opacity = String(FADE_FROM);
             const played = this.start(g, spec.entry ? {} : { skipAnimation: true });
+            await nextFrames(3);
             const fades = [
-                ...g.els.map((el) => el.animate([{ opacity: 0 }, { opacity: 1 }], opts)),
+                ...g.els.map((el) => el.animate([{ opacity: FADE_FROM }, { opacity: 1 }], opts)),
                 ...(old?.els || []).map((el) => el.animate([{ opacity: 1 }, { opacity: 0 }], opts)),
             ];
             try {
