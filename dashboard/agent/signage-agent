@@ -307,12 +307,18 @@ def _sys(path):
         return None
 
 
+# Values boards put in DMI fields they never filled in.
+DMI_PLACEHOLDERS = ("to be filled by o.e.m.", "default string", "system serial number",
+                    "not specified", "not applicable", "none", "0", "0123456789")
+
+
 def hardware():
     out = {}
     for key, f in (("vendor", "sys_vendor"), ("product", "product_name"), ("version", "product_version"),
-                   ("bios_version", "bios_version"), ("bios_date", "bios_date")):
+                   ("serial", "product_serial"), ("bios_version", "bios_version"), ("bios_date", "bios_date")):
+        # product_serial is root-only; the agent runs as root.
         v = _sys(DMI / f)
-        if v and v.strip() and v.strip().lower() not in ("to be filled by o.e.m.", "default string"):
+        if v and v.strip() and v.strip().lower() not in DMI_PLACEHOLDERS:
             out[key] = v.strip()
     # Lenovo puts the marketing name ("ThinkCentre M715q") in product_version
     # and the machine type ("10VG...") in product_name.

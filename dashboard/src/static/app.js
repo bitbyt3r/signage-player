@@ -476,6 +476,7 @@ function statusPanel(dev, command) {
     h("dt", {}, "MAC"), h("dd", { class: "mono" }, dev.mac),
     sum.hardware?.model ? [h("dt", {}, "Hardware"), h("dd", {}, sum.hardware.model,
       sum.hardware.bios_version ? h("span", { class: "muted" }, ` · BIOS ${sum.hardware.bios_version}`) : "")] : null,
+    sum.hardware?.serial ? [h("dt", {}, "Serial"), h("dd", { class: "mono" }, sum.hardware.serial)] : null,
     h("dt", {}, "Clock"), h("dd", {}, clockText(dev), ntp.source ? h("span", { class: "muted" }, ` · NTP ${ntp.source}, offset ${((ntp.offset || 0) * 1000).toFixed(1)} ms`) : ""),
     h("dt", {}, "Display"), h("dd", { class: "mono" }, disp || "unknown"),
     h("dt", {}, "Player"), h("dd", {}, sum.player || "?"),

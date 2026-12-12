@@ -40,6 +40,7 @@ def fake_thinklmi(root, admin_password=False):
     write(root / "dmi/sys_vendor", "LENOVO")
     write(root / "dmi/product_name", "10VGS0A100")
     write(root / "dmi/product_version", "ThinkCentre M715q")
+    write(root / "dmi/product_serial", "MJ0ABCDE")
     write(root / "dmi/bios_version", "M1MKT4AA")
     return d
 
@@ -63,12 +64,19 @@ def test_read(tmp_path, agent):
     info = agent.bios_read()
     assert info["available"] and info["driver"] == "thinklmi"
     assert info["hardware"]["model"] == "ThinkCentre M715q"
+    assert info["hardware"]["serial"] == "MJ0ABCDE"
     by = {a["name"]: a for a in info["attributes"]}
     assert set(by) == {"AfterPowerLoss", "WakeOnLAN", "BootOrder", "BootUpNumLockStatus"}  # files skipped
     assert by["AfterPowerLoss"]["options"] == ["Power On", "Power Off", "Last State"]
     assert by["BootOrder"]["type"] == "boot-order"
     assert by["BootOrder"]["choices"] == ["USB HDD", "NVMe0", "USB FDD", "ATAPI CD0", "PCI LAN"]
     assert info["auth"]["Admin"]["enabled"] is False and info["pending_reboot"] is False
+
+
+def test_serial_placeholder_dropped(tmp_path, agent):
+    fake_thinklmi(tmp_path)
+    (tmp_path / "dmi/product_serial").write_text("System Serial Number\n")
+    assert "serial" not in agent.hardware()
 
 
 def test_unavailable(tmp_path, agent):
@@ -128,12 +136,14 @@ def test_dashboard_bios(aws):  # noqa: F811
     report = {"available": True, "driver": "thinklmi", "hash": "abc123", "hardware": {"model": "ThinkCentre M715q"},
               "attributes": [{"name": "AfterPowerLoss", "type": "enumeration", "value": "Power Off",
                               "options": ["Power On", "Power Off"]}]}
-    s, r = call("POST", "/device/checkin", {"status": {"hardware": {"model": "ThinkCentre M715q"}}, "bios": report},
+    s, r = call("POST", "/device/checkin", {"status": {"hardware": {"model": "ThinkCentre M715q", "serial": "MJ0ABCDE"}},
+                                            "bios": report},
                 device=(did, tok))
     assert s == 200 and r["bios_hash"] == "abc123"
     s, d = call("GET", f"/api/devices/{did}", token=token)
     assert d["bios"]["attributes"][0]["name"] == "AfterPowerLoss"
     assert d["summary"]["hardware"]["model"] == "ThinkCentre M715q"
+    assert d["summary"]["hardware"]["serial"] == "MJ0ABCDE"
 
     # Bad names, values and passwords are refused, on one device or in bulk.
     for args in ({"changes": {}}, {"changes": {"A,B": "x"}}, {"changes": {"A": "x;y"}}, {"changes": {"A": ""}},
