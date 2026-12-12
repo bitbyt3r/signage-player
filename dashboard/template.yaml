@@ -34,6 +34,18 @@ Parameters:
     Default: ""
     NoEcho: true
     Description: Optional (press Enter to skip). The API token for that Cloudflare TURN key.
+  DomainName:
+    Type: String
+    Default: ""
+    Description: Optional (press Enter to skip). Custom hostname for the dashboard, e.g. signage.example.com. Creates an ACM certificate and an API Gateway custom domain for it.
+  HostedZoneId:
+    Type: String
+    Default: ""
+    Description: Optional (press Enter to skip). Route 53 hosted zone ID that holds DomainName. When set, the certificate is validated and the DNS alias record is created automatically.
+
+Conditions:
+  HasDomain: !Not [!Equals [!Ref DomainName, ""]]
+  HasDomainZone: !And [!Condition HasDomain, !Not [!Equals [!Ref HostedZoneId, ""]]]
 
 Globals:
   Function:
@@ -220,10 +232,67 @@ Resources:
       Principal: apigateway.amazonaws.com
       SourceArn: !Sub arn:${AWS::Partition}:execute-api:${AWS::Region}:${AWS::AccountId}:${WsApi}/*
 
+  # ------------------------------------- Custom domain (optional): DomainName -> the HTTP API
+
+  DomainCertificate:
+    Type: AWS::CertificateManager::Certificate
+    Condition: HasDomain
+    Properties:
+      DomainName: !Ref DomainName
+      ValidationMethod: DNS
+      # With a hosted zone, CloudFormation writes the validation CNAME itself.
+      # Without one, the deploy waits until you add the CNAME shown in the ACM console.
+      DomainValidationOptions: !If
+        - HasDomainZone
+        - - DomainName: !Ref DomainName
+            HostedZoneId: !Ref HostedZoneId
+        - !Ref AWS::NoValue
+
+  HttpDomain:
+    Type: AWS::ApiGatewayV2::DomainName
+    Condition: HasDomain
+    Properties:
+      DomainName: !Ref DomainName
+      DomainNameConfigurations:
+        - CertificateArn: !Ref DomainCertificate
+          EndpointType: REGIONAL
+          SecurityPolicy: TLS_1_2
+
+  HttpDomainMapping:
+    Type: AWS::ApiGatewayV2::ApiMapping
+    Condition: HasDomain
+    DependsOn: ServerlessHttpApiApiGatewayDefaultStage
+    Properties:
+      DomainName: !Ref HttpDomain
+      ApiId: !Ref ServerlessHttpApi
+      Stage: $default
+
+  HttpDomainRecord:
+    Type: AWS::Route53::RecordSet
+    Condition: HasDomainZone
+    Properties:
+      HostedZoneId: !Ref HostedZoneId
+      Name: !Ref DomainName
+      Type: A
+      AliasTarget:
+        DNSName: !GetAtt HttpDomain.RegionalDomainName
+        HostedZoneId: !GetAtt HttpDomain.RegionalHostedZoneId
+        EvaluateTargetHealth: false
+
 Outputs:
   DashboardUrl:
     Description: Open this in a browser; it is also the [dashboard] url for config.toml.
+    Value: !If
+      - HasDomain
+      - !Sub https://${DomainName}
+      - !Sub https://${ServerlessHttpApi}.execute-api.${AWS::Region}.amazonaws.com
+  ExecuteApiUrl:
+    Description: The HTTP API's own address. It keeps working alongside a custom domain, so players set up with it stay connected.
     Value: !Sub https://${ServerlessHttpApi}.execute-api.${AWS::Region}.amazonaws.com
+  DomainTarget:
+    Condition: HasDomain
+    Description: Where DomainName's DNS must point (an alias or CNAME) if you manage the record yourself.
+    Value: !GetAtt HttpDomain.RegionalDomainName
   TerminalUrl:
     Description: WebSocket endpoint for browser terminals (used automatically).
     Value: !Sub wss://${WsApi}.execute-api.${AWS::Region}.amazonaws.com/prod

@@ -63,6 +63,7 @@ Answer the prompts:
 | ApiFunction has no authentication. Is this okay? | `y` (the app checks the password and device tokens itself) |
 | Parameter IceServers | leave blank (public STUN servers). See *Live view through strict networks* below. |
 | Parameter TurnKeyId / TurnKeyToken | leave blank, or a Cloudflare TURN key (same section) |
+| Parameter DomainName / HostedZoneId | leave blank, or your own hostname and its Route 53 zone (see *Custom domain* below) |
 | Save arguments to configuration file | `y` |
 
 It takes about two minutes. The last lines print the outputs:
@@ -131,9 +132,34 @@ Players enroll on first boot after install and show up on the Devices page.
 
 ### Custom domain (optional)
 
-In API Gateway, add a custom domain (with an ACM certificate) mapped to the
-HTTP API, and point a DNS name at it. Use that name in `config.toml`. The
-terminal WebSocket keeps its own `execute-api` URL; that's fine.
+The template can serve the dashboard at your own hostname. Deploy with:
+
+```
+sam deploy --parameter-overrides DomainName=signage.example.com HostedZoneId=Z0123456789ABC  # plus your other parameters
+```
+
+`HostedZoneId` is the Route 53 hosted zone that holds the name (Route 53 →
+Hosted zones → the zone's *Hosted zone ID*). With it, the deploy creates the
+ACM certificate, writes its DNS validation record, creates the API Gateway
+custom domain mapped to the HTTP API, and adds the `A` alias record pointing
+the name at it. It takes a few minutes longer than a normal deploy while ACM
+validates the certificate.
+
+- If the zone already has a record for that exact name (for example an alias
+  you made by hand pointing at the `execute-api` address), delete it first;
+  CloudFormation won't take over an existing record and the deploy fails
+  with "already exists".
+- If the domain's DNS isn't in Route 53, leave `HostedZoneId` blank. The
+  deploy then waits for the certificate: open ACM in the same region, add
+  the validation CNAME it shows at your DNS provider, and once the stack
+  finishes, point the name (CNAME) at the `DomainTarget` output.
+
+`DashboardUrl` then shows the new address, and stick images built from the
+dashboard opened at that address use it (unless *Save as defaults* stored a
+different dashboard address on the Install images page; clear or change it
+there). The `execute-api` address (`ExecuteApiUrl` output) keeps working, so
+players already set up with it stay connected and need no change. The terminal and live view WebSocket keeps its own `execute-api`
+URL; that's fine.
 
 ### Live view through strict networks (optional)
 
