@@ -42,15 +42,9 @@ Parameters:
     Type: String
     Default: ""
     Description: Optional (press Enter to skip). Route 53 hosted zone ID that holds DomainName. When set, the certificate is validated and the DNS alias record is created automatically.
-  CertificateArn:
-    Type: String
-    Default: ""
-    AllowedPattern: '^(arn:aws[a-zA-Z-]*:acm:[a-z0-9-]+:\d{12}:certificate/.+)?$'
-    Description: Optional (press Enter to skip). ARN of an existing ACM certificate for DomainName, in this stack's region. Blank creates one.
 
 Conditions:
   HasDomain: !Not [!Equals [!Ref DomainName, ""]]
-  CreateCertificate: !And [!Condition HasDomain, !Equals [!Ref CertificateArn, ""]]
   HasDomainZone: !And [!Condition HasDomain, !Not [!Equals [!Ref HostedZoneId, ""]]]
 
 Globals:
@@ -242,7 +236,7 @@ Resources:
 
   DomainCertificate:
     Type: AWS::CertificateManager::Certificate
-    Condition: CreateCertificate
+    Condition: HasDomain
     Properties:
       DomainName: !Ref DomainName
       ValidationMethod: DNS
@@ -257,13 +251,10 @@ Resources:
   HttpDomain:
     Type: AWS::ApiGatewayV2::DomainName
     Condition: HasDomain
-    Metadata:
-      # CertificateArn is only used when it isn't blank, but cfn-lint checks the "" default too.
-      cfn-lint: { config: { ignore_checks: [W1030] } }
     Properties:
       DomainName: !Ref DomainName
       DomainNameConfigurations:
-        - CertificateArn: !If [CreateCertificate, !Ref DomainCertificate, !Ref CertificateArn]
+        - CertificateArn: !Ref DomainCertificate
           EndpointType: REGIONAL
           SecurityPolicy: TLS_1_2
 

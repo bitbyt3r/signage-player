@@ -63,7 +63,7 @@ Answer the prompts:
 | ApiFunction has no authentication. Is this okay? | `y` (the app checks the password and device tokens itself) |
 | Parameter IceServers | leave blank (public STUN servers). See *Live view through strict networks* below. |
 | Parameter TurnKeyId / TurnKeyToken | leave blank, or a Cloudflare TURN key (same section) |
-| Parameter DomainName / HostedZoneId / CertificateArn | leave blank, or your own hostname, its Route 53 zone and optionally an existing certificate (see *Custom domain* below) |
+| Parameter DomainName / HostedZoneId | leave blank, or your own hostname and its Route 53 zone (see *Custom domain* below) |
 | Save arguments to configuration file | `y` |
 
 It takes about two minutes. The last lines print the outputs:
@@ -149,10 +149,6 @@ validates the certificate.
   you made by hand pointing at the `execute-api` address), delete it first;
   CloudFormation won't take over an existing record and the deploy fails
   with "already exists".
-- If you already have an issued ACM certificate for the name, add
-  `CertificateArn=arn:aws:acm:...` and the deploy uses it instead of making
-  one. It must be in the same region as the stack (HTTP APIs only take
-  regional custom domains).
 - If the domain's DNS isn't in Route 53, leave `HostedZoneId` blank. The
   deploy then waits for the certificate: open ACM in the same region, add
   the validation CNAME it shows at your DNS provider, and once the stack
