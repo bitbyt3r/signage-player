@@ -1,5 +1,7 @@
 // The display layout: an ordinary screen, or a logical canvas cut into
-// pieces for an LED controller (layouts.mjs). See docs/player.md.
+// pieces for an LED controller (layouts.mjs). See docs/player.md. A sliced
+// layout here is layouts.mjs's resolveLayout(): the built-in geometry with
+// the device's display.json overrides (arch_header, ...) applied.
 //
 // For a sliced layout the canvas (#layers) is laid out at the canvas size
 // from the top-left corner of the output, so a region whose output position
@@ -17,7 +19,7 @@
 // copies every root animates on the compositor like an ordinary screen.
 // The cost: each graphic runs once per root, and anything random in a
 // graphic (positions, timings) can differ between the copies.
-import { LAYOUTS } from "./layouts.mjs";
+import { LAYOUTS, resolveLayout } from "./layouts.mjs";
 import { getJson } from "./status.mjs";
 
 const params = new URLSearchParams(location.search);
@@ -41,14 +43,21 @@ export async function spanOutputs() {
     return Array.isArray(o) && o.length > 1 ? o : null;
 }
 
+export const SCREEN = Object.freeze({ name: "screen" });
+
 /**
- * The layout the device is set to: ?layout=, else /status/display.json.
- * null when display.json can't be read right now.
+ * The layout the device is set to, resolved: SCREEN, or a sliced layout
+ * from resolveLayout() with display.json's geometry. ?layout= overrides the
+ * name (display.json's geometry still applies when it names the same
+ * layout, as in the dashboard's preview of a device). null when there's no
+ * ?layout= and display.json can't be read right now.
  */
 export async function wantedLayout() {
-    if (OVERRIDE) return layoutName(OVERRIDE);
     const d = await getJson("/status/display.json");
-    return d ? layoutName(d.layout) : null;
+    if (!OVERRIDE && !d) return null;
+    const name = layoutName(OVERRIDE || d.layout);
+    if (name === "screen") return SCREEN;
+    return resolveLayout(name, d && layoutName(d.layout) === name ? d : {});
 }
 
 const px = (n) => `${n}px`;
@@ -61,7 +70,7 @@ function box(rect, cls) {
     return el;
 }
 
-function debugOverlay(root, d) {
+function debugOverlay(root, d, L) {
     const ov = document.createElement("div");
     ov.id = "debug";
     const add = (name, rect, cls) => {
@@ -69,7 +78,6 @@ function debugOverlay(root, d) {
         b.textContent = `${name} [${rect.join(", ")}]`;
         ov.append(b);
     };
-    const L = LAYOUTS[d.layout];
     if (L) {
         for (const [name, r] of Object.entries(L.regions)) add(`${name} → out ${r.out.join(",")}`, r.rect, "region");
         for (const [name, rect] of Object.entries(L.hidden || {})) add(`${name} (not shown)`, rect, "region hidden");
@@ -81,7 +89,7 @@ function debugOverlay(root, d) {
 
 function setCanvasVars(root, L) {
     const [cw, ch] = L.canvas;
-    root.dataset.layout = Object.keys(LAYOUTS).find((k) => LAYOUTS[k] === L);
+    root.dataset.layout = L.name;
     Object.assign(root.style, { width: px(cw), height: px(ch) });
     root.style.setProperty("--canvas-w", px(cw));
     root.style.setProperty("--canvas-h", px(ch));
@@ -115,14 +123,15 @@ function canvasView(L, layersEl, frameEl) {
 }
 
 /**
- * Lay out the page for `layout`. layersEl is the canvas the graphics render
+ * Lay out the page for `L` (wantedLayout()). layersEl is the canvas the graphics render
  * into; frameEl holds the status screen and the update bar and is put where
  * a person can see it. Returns {display, roots}: display is the description
  * graphics get as globalThis.signageDisplay, roots the canvas roots a copy
  * of every layer goes into (layersEl first; one more per view).
  */
-export function setupDisplay(layout, layersEl, frameEl, outputs = null) {
-    const L = LAYOUTS[layout];
+export function setupDisplay(want, layersEl, frameEl, outputs = null) {
+    const L = want?.regions ? want : null;
+    const layout = L ? L.name : "screen";
     const roots = [layersEl];
     let d;
     if (!L) {
@@ -146,7 +155,7 @@ export function setupDisplay(layout, layersEl, frameEl, outputs = null) {
         document.documentElement.dataset.layout = layout;
         if (CANVAS_VIEW) {
             canvasView(L, layersEl, frameEl);
-            if (DEBUG) debugOverlay(layersEl, d);
+            if (DEBUG) debugOverlay(layersEl, d, L);
             globalThis.signageDisplay = Object.freeze(d);
             return { display: d, roots };
         }
@@ -155,11 +164,13 @@ export function setupDisplay(layout, layersEl, frameEl, outputs = null) {
         // canvas outside the regions that are shown in place.
         const out = document.createElement("div");
         out.id = "output";
+        // At most one region is shown in place (the mask below is one
+        // rect's complement); any other is a view, even if it could be.
         const inPlace = [];
         for (const [name, r] of Object.entries(L.regions)) {
             const [x, y, w, h] = r.rect;
             const [ox, oy] = r.out;
-            if (x === ox && y === oy) { inPlace.push(r.rect); continue; }
+            if (x === ox && y === oy && !inPlace.length) { inPlace.push(r.rect); continue; }
             const view = box([ox, oy, w, h], "view");
             view.dataset.region = name;
             const root = document.createElement("div");
@@ -170,20 +181,22 @@ export function setupDisplay(layout, layersEl, frameEl, outputs = null) {
             roots.push(root);
         }
         for (const root of roots) setCanvasVars(root, L);
-        // Mask: the canvas area that isn't one of the in-place regions.
-        // Done as the in-place rects' complement, one strip per edge of the
-        // bounding box (fine for the single in-place header).
+        // Mask: the output outside the in-place region, one strip per edge
+        // of it; with no region in place, the whole output (the canvas
+        // under it would show otherwise).
         const [ow, oh] = L.output;
+        const masks = inPlace.length ? [] : [[0, 0, Math.max(ow, cw), Math.max(oh, ch)]];
         for (const [x, y, w, h] of inPlace) {
-            for (const m of [[0, 0, ow, y], [0, y + h, cw, oh - y - h], [0, y, x, h], [x + w, y, cw - x - w, h]]) {
-                if (m[2] > 0 && m[3] > 0) out.prepend(box(m, "mask"));
-            }
+            const W = Math.max(ow, cw), H = Math.max(oh, ch);
+            masks.push([0, 0, W, y], [0, y + h, W, H - y - h], [0, y, x, h], [x + w, y, W - x - w, h]);
         }
+        for (const m of masks) if (m[2] > 0 && m[3] > 0) out.prepend(box(m, "mask"));
         document.body.append(out);
 
-        // Status screen and update bar: in the first region shown in place
-        // (the header), so they're on the LEDs.
-        const home = inPlace[0] || Object.values(L.regions)[0].rect;
+        // Status screen and update bar: in the first region (the header),
+        // at its output position, so they're on the LEDs.
+        const first = Object.values(L.regions)[0];
+        const home = [...first.out, first.rect[2], first.rect[3]];
         Object.assign(frameEl.style, { left: px(home[0]), top: px(home[1]), width: px(home[2]), height: px(home[3]) });
         // The status screen is sized in --u (1vw on a screen): treat the
         // region like a 16:9 screen of its height.
@@ -198,7 +211,7 @@ export function setupDisplay(layout, layersEl, frameEl, outputs = null) {
             ov.append(b);
         }
         layersEl.append(ov);
-    } else if (DEBUG) for (const root of roots) debugOverlay(root, d);
+    } else if (DEBUG) for (const root of roots) debugOverlay(root, d, L);
     globalThis.signageDisplay = Object.freeze(d);
     return { display: d, roots };
 }

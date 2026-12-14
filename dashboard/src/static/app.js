@@ -3,6 +3,7 @@ import { gzImageStream, imageStream, saveStream } from "./image.js";
 import { initParams, overrideForm, schemaForm, withOrder } from "./params.js";
 import { initLive, openLive } from "./live.js";
 import { initPerf, perfPanel } from "./perf.js";
+import { archEditor, initArch } from "./arch.js";
 import { biosPanel, initBios } from "./bios.js";
 import { initPearls, viewMultiview, viewPearl, viewPearls } from "./pearls.js";
 import { initPreview, previewPanel } from "./preview.js";
@@ -13,6 +14,7 @@ const $main = document.getElementById("main");
 initParams({ h, api });
 initPerf({ h, api });
 initBios({ h, api, toast });
+initArch({ h });
 initLive({ h, api, toast });
 initPreview({ h, api });
 // (setView and every are hoisted function declarations too.)
@@ -256,14 +258,6 @@ function settingsForm(dev, onSave) {
     h("option", { value: "screen" }, "Screen"), h("option", { value: "arch" }, "LED arch"));
   layout.value = s.display?.layout || "";
   const archHint = h("small", { class: "muted" });
-  const syncArch = () => {
-    const arch = (layout.value || base.display?.layout) === "arch";
-    archHint.textContent = arch ? "The arch draws one 2760×2565 canvas and slices it onto the LED controller's 3840×2160 map, so set Resolution to 3840x2160." : "";
-    archHint.hidden = !arch;
-    if (arch && !mode.value.trim()) mode.placeholder = "3840x2160 for the arch";
-  };
-  layout.addEventListener("change", syncArch);
-  syncArch();
   const rot = h("select", {}, h("option", { value: "" }, `(stick: ${base.display?.rotation ?? 0}°)`),
     [0, 90, 180, 270].map((r) => h("option", { value: r }, `${r}°`)));
   rot.value = s.display?.rotation === undefined ? "" : String(s.display.rotation);
@@ -272,6 +266,25 @@ function settingsForm(dev, onSave) {
   if (s.display?.output && !outputs.some((o) => o.name === s.display.output)) output.append(h("option", { value: s.display.output }, s.display.output));
   output.value = s.display?.output || "";
   const scale = h("input", { type: "number", step: "0.05", min: "0.25", max: "4", value: s.display?.scale ?? "", placeholder: ph("display", "scale", "1.0") });
+  // The arch's geometry: what each LED region shows and where it goes on
+  // the output (arch.js). The output size is what this form would save.
+  const arch = archEditor({ base: base.display || {}, current: s.display || {}, display: () => ({
+    mode: mode.value.trim() || base.display?.mode || "",
+    rotation: rot.value !== "" ? Number(rot.value) : base.display?.rotation ?? 0,
+    scale: scale.value !== "" ? Number(scale.value) : base.display?.scale ?? 1,
+  }) });
+  const archBox = h("div", {}, h("h3", {}, "Arch layout"), arch.el);
+  const syncArch = () => {
+    const on = (layout.value || base.display?.layout) === "arch";
+    archHint.textContent = on ? "The arch draws one canvas and slices it onto the LED controller's 3840×2160 map, so set Resolution to 3840x2160." : "";
+    archHint.hidden = !on;
+    archBox.hidden = !on;
+    if (on && !mode.value.trim()) mode.placeholder = "3840x2160 for the arch";
+    if (on) arch.refresh();
+  };
+  layout.addEventListener("change", syncArch);
+  for (const x of [mode, rot, scale]) x.addEventListener("change", () => archBox.hidden || arch.refresh());
+  syncArch();
   // Span: one page across 2 to 4 monitors, picked and ordered left to right.
   let span = [...(s.display?.span || [])];
   const spanBox = h("div", { class: "span-pick" });
@@ -377,6 +390,7 @@ function settingsForm(dev, onSave) {
     const forced = [...forceBoxes].filter(([, cb]) => cb.checked).map(([n]) => n);
     if (s.display?.force !== undefined || !sameSet(forced, baseForce)) disp.force = forced;
     if (forceMode.value) disp.force_mode = forceMode.value;
+    Object.assign(disp, arch.value());
     if (Object.keys(disp).length) out.display = disp;
     if (ntpOn.checked) out.ntp = { servers: ntp.value.split(/[\s,]+/).filter(Boolean) };
     if (wifiOn.checked) {
@@ -412,6 +426,7 @@ function settingsForm(dev, onSave) {
     h("label", { class: "field" }, h("span", {}, "Output"), output),
     h("label", { class: "field" }, h("span", {}, "Scale"), scale)),
   h("div", { class: "field span-field" }, h("span", {}, "Span monitors (one page across several, left to right)"), spanBox, spanHint),
+  archBox,
   h("h3", {}, "Outputs"),
   h("p", { class: "muted small" }, "Force an output on to drive it with nothing plugged in, as if a monitor of the forced resolution were there (for capture cards, switchers, or a screen plugged in later). A forced output always runs at that resolution, even with a real monitor on it."),
   portTable,

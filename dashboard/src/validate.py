@@ -19,11 +19,22 @@ FORCE_MODES = ("1280x720", "1920x1080", "2560x1440", "3840x2160")
 # display.gpu_performance (the device's signage-config GPU_LEVELS).
 GPU_LEVELS = ("auto", "high")
 
+# The arch's regions as [x, y, w, h, out_x, out_y] (the device's
+# signage-config ARCH_REGIONS, from player/layouts.mjs). display.arch_<region>
+# overrides one.
+ARCH_REGIONS = {
+    "header": [0, 0, 2760, 945, 0, 0],
+    "left": [0, 945, 360, 1620, 2760, 0],
+    "right": [2280, 945, 480, 1620, 3120, 0],
+}
+MAX_CANVAS = 8192
+
 SETTINGS_KEYS = {
     "device": {"name", "timezone"},
     "network": {"wifi"},
     "ntp": {"servers"},
-    "display": {"mode", "custom", "rotation", "output", "scale", "layout", "span", "force", "force_mode", "gpu_performance"},
+    "display": {"mode", "custom", "rotation", "output", "scale", "layout", "span", "force", "force_mode", "gpu_performance",
+                *(f"arch_{k}" for k in ARCH_REGIONS)},
 }
 
 
@@ -39,8 +50,53 @@ def is_int(v):
     return isinstance(v, int) and not isinstance(v, bool)
 
 
-def settings(s):
-    """Validate device overrides; returns a cleaned dict and a list of errors."""
+def arch_geometry(d):
+    """Problems with display.arch_<region> in d, a whole [display] table
+    (the stick's with the overrides on top). With the arch layout every
+    region must be on the canvas, inside the output (mode, rotated and
+    scaled; 3840x2160 with no mode) and clear of the others on the output;
+    regions may overlap on the canvas. Only checked when some region is
+    set, so configs from before these settings keep working. Mirrors
+    signage-config check_arch."""
+    errs, regions = [], {}
+    if not any(f"arch_{k}" in d for k in ARCH_REGIONS):
+        return errs  # the built-in geometry, whatever the mode
+    for k, default in ARCH_REGIONS.items():
+        v = d.get(f"arch_{k}", default)
+        if not (isinstance(v, list) and len(v) == 6 and all(is_int(n) for n in v)):
+            errs.append(f"display.arch_{k}: must be [x, y, width, height, output_x, output_y], whole numbers")
+            continue
+        regions[k] = v
+    if errs or (d.get("layout") or "screen") != "arch":
+        return errs
+    mode = d.get("mode") if isinstance(d.get("mode"), str) else ""
+    m = re.match(r"^(\d+)x(\d+)", mode or "3840x2160")
+    if not m:
+        return errs
+    ow, oh = int(m[1]), int(m[2])
+    if d.get("rotation") in (90, 270):
+        ow, oh = oh, ow
+    scale = d.get("scale", 1)
+    if isinstance(scale, (int, float)) and not isinstance(scale, bool) and scale > 0:
+        ow, oh = round(ow / scale), round(oh / scale)
+    placed = []
+    for k, (x, y, w, h, ox, oy) in regions.items():
+        if x < 0 or y < 0 or w < 1 or h < 1 or x + w > MAX_CANVAS or y + h > MAX_CANVAS:
+            errs.append(f"display.arch_{k}: the canvas area must be at least 1x1, start at 0 or more and end by {MAX_CANVAS}")
+            continue
+        if ox < 0 or oy < 0 or ox + w > ow or oy + h > oh:
+            errs.append(f"display.arch_{k}: on the output it covers {ox}..{ox + w} x {oy}..{oy + h}, outside the {ow}x{oh} output")
+        for k2, (px, py, pw, ph) in placed:
+            if ox < px + pw and px < ox + w and oy < py + ph and py < oy + h:
+                errs.append(f"display.arch_{k}: overlaps {k2} on the output")
+        placed.append((k, (ox, oy, w, h)))
+    return errs
+
+
+def settings(s, base_display=None):
+    """Validate device overrides; returns a cleaned dict and a list of errors.
+    base_display is the [display] table they go on top of (the device's
+    stick config), for the checks that depend on both."""
     errs = []
     if not isinstance(s, dict):
         return {}, ["settings must be an object"]
@@ -133,6 +189,9 @@ def settings(s):
         errs.append("display.force_mode: one of " + ", ".join(FORCE_MODES))
     if "gpu_performance" in disp and disp["gpu_performance"] not in GPU_LEVELS:
         errs.append("display.gpu_performance: one of " + ", ".join(GPU_LEVELS))
+    merged = {**(base_display or {}), **disp}
+    if any(f"arch_{k}" in merged for k in ARCH_REGIONS):
+        errs += arch_geometry(merged)
     if "scale" in disp:
         sc = disp["scale"]
         if isinstance(sc, bool) or not isinstance(sc, (int, float)) or not 0.25 <= sc <= 4:

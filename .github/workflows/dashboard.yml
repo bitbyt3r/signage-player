@@ -3,9 +3,9 @@ name: dashboard
 on:
   push:
     branches: [main]
-    paths: ["dashboard/**", "mkosi.extra/usr/lib/signage/signage-config", ".github/workflows/dashboard.yml"]
+    paths: ["dashboard/**", "mkosi.extra/usr/lib/signage/signage-config", "mkosi.extra/usr/share/signage/player/layouts.mjs", "tests/player/layouts.test.mjs", ".github/workflows/dashboard.yml"]
   pull_request:
-    paths: ["dashboard/**", "mkosi.extra/usr/lib/signage/signage-config", ".github/workflows/dashboard.yml"]
+    paths: ["dashboard/**", "mkosi.extra/usr/lib/signage/signage-config", "mkosi.extra/usr/share/signage/player/layouts.mjs", "tests/player/layouts.test.mjs", ".github/workflows/dashboard.yml"]
 
 jobs:
   test:
@@ -31,8 +31,8 @@ jobs:
       - uses: actions/setup-node@v4
         with:
           node-version: "22"
-      - name: Pearl page and copy planner (node)
-        run: node --test tests/pearls_copy_test.mjs ../tests/pearl/room.test.mjs
+      - name: Pearl page and copy planner, arch geometry (node)
+        run: node --test tests/pearls_copy_test.mjs ../tests/pearl/room.test.mjs ../tests/player/layouts.test.mjs
       - name: FAT32 builder
         run: |
           sudo apt-get install -y dosfstools

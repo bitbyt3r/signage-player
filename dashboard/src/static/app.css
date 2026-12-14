@@ -220,3 +220,15 @@ pre.result { background: var(--code); border-radius: 6px; padding: 8px; max-heig
 .bios-order-item { display: flex; gap: 8px; align-items: center; border: 1px solid var(--line); border-radius: 6px; padding: 2px 4px 2px 8px; }
 .bios-order-item.off { border-style: dashed; }
 .bios-apply { margin-top: 12px; display: grid; gap: 8px; }
+
+/* Arch geometry editor (arch.js) */
+.arch-diagrams { display: grid; grid-template-columns: repeat(auto-fit, minmax(280px, 1fr)); gap: 12px; margin: 8px 0; }
+.arch-diagram svg { display: block; width: 100%; height: auto; max-height: 420px; color: var(--ink); touch-action: none; user-select: none; }
+.arch-diagram .arch-bg { fill: var(--code); stroke: var(--line); }
+.arch-diagram .arch-label { fill: currentColor; pointer-events: none; font-family: system-ui, sans-serif; }
+.arch-diagram .arch-label.muted { fill: var(--muted); }
+.arch-region.dragging rect:first-child { fill-opacity: .55; }
+.arch-table input { width: 78px; }
+.arch-table td, .arch-table th { padding: 3px 6px; }
+.arch-swatch { display: inline-block; width: 10px; height: 10px; border-radius: 2px; margin-right: 6px; }
+.arch-tools { margin: 6px 0; }

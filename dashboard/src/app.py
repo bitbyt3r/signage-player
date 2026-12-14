@@ -320,7 +320,9 @@ def patch_device(req, did):
     body = req.json()
     changes = {}
     if "settings" in body:
-        clean, errs = validate.settings(resolve_saved_wifi(body["settings"] or {}))
+        status = c.loads(item.get("status"), {})
+        base_disp = ((status.get("config") or {}).get("base") or {}).get("display") or {}
+        clean, errs = validate.settings(resolve_saved_wifi(body["settings"] or {}), base_disp)
         if errs:
             raise HttpError(400, "invalid settings", {"errors": errs})
         if clean != c.loads(item.get("settings"), {}):
@@ -927,7 +929,7 @@ def preview_content(req):
     clean, errs = validate.program({**draft, "name": (draft.get("name") or "").strip() or "Preview", "layers": layers})
     if errs:
         raise HttpError(400, "the program has problems", {"errors": errs})
-    layout, params, device, outputs = "screen", {}, None, None
+    layout, params, device, outputs, geometry = "screen", {}, None, None, {}
     if body.get("device_id"):
         dev = device_item(str(body["device_id"]))
         params = c.loads(dev.get("params"), {})
@@ -935,6 +937,8 @@ def preview_content(req):
         base = (device["status"].get("config") or {}).get("base") or {}
         disp = {**(base.get("display") or {}), **device["settings"].get("display", {})}
         layout = disp.get("layout") or "screen"
+        # The device's arch geometry (player/layouts.mjs resolveLayout).
+        geometry = {k: v for k, v in disp.items() if k.startswith("arch_") or k in ("mode", "rotation", "scale")}
         if layout == "screen" and isinstance(disp.get("span"), list):
             outputs = span_outputs(disp, device["summary"]["display"].get("outputs") or [])
     if body.get("layout") in ("screen", "arch"):
@@ -951,7 +955,7 @@ def preview_content(req):
         p["url"] = c.s3().generate_presigned_url(
             "get_object", Params={"Bucket": c.BUCKET, "Key": f"packages/{p['id']}/{p['version']}.zip"}, ExpiresIn=3600)
     disp = (device or {}).get("summary", {}).get("display", {}) if device else {}
-    return resp(200, {"content": content, "layout": layout, "outputs": outputs,
+    return resp(200, {"content": content, "layout": layout, "outputs": outputs, "geometry": geometry,
                       "device": {"name": device["name"], "display": disp} if device else None})
 
 

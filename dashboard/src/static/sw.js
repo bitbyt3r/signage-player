@@ -71,7 +71,7 @@ const ZIP_CACHE = "signage-preview-zips";
 self.addEventListener("message", (e) => {
   const d = e.data || {};
   if (d.type === "preview" && d.id) {
-    const s = { content: d.content, layout: d.layout || "screen", outputs: d.outputs || null, updated: Date.now() };
+    const s = { content: d.content, layout: d.layout || "screen", outputs: d.outputs || null, geometry: d.geometry || {}, updated: Date.now() };
     sessions.set(d.id, s);
     e.waitUntil(caches.open(SESSION_CACHE).then((c) => c.put(`/__preview/${d.id}`, new Response(JSON.stringify(s)))));
     for (const p of d.content?.packages || []) zipFor(p).catch(() => {}); // start downloads early
@@ -187,7 +187,8 @@ async function previewResponse(e, url) {
   if (p === "/content.json") return s ? json(s.content) : json({ error: "preview closed" }, 404);
   if (p === "/perf") return new Response(null, { status: 204 });
   if (p === "/status/display.json") {
-    return json({ layout: s?.layout || "screen", ...(s?.outputs ? { span: s.outputs.map((o) => o.name) } : {}) });
+    // The device's arch geometry (arch_header, ...) as its display.json has it.
+    return json({ ...(s?.geometry || {}), layout: s?.layout || "screen", ...(s?.outputs ? { span: s.outputs.map((o) => o.name) } : {}) });
   }
   if (p === "/status/status.json") {
     return json({ hostname: "Preview", version: "dashboard preview", addresses: "this browser",
