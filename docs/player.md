@@ -305,11 +305,26 @@ the legs sit directly under the header's outer ends. On the canvas:
 Both strips are upright, and the rest of the output is black. The numbers
 live in one table, `player/layouts.mjs`.
 
+A device can change them: `[display] arch_header`, `arch_left` and
+`arch_right`, each `[x, y, w, h, out_x, out_y]` (the dashboard's device
+page has an editor for them, with the canvas and the output drawn side by
+side). `resolveLayout()` in `layouts.mjs` applies them: the canvas becomes
+the regions' bounding box, and the door is whatever lies between the legs
+under the header. Regions may overlap on the canvas; the overlap shows on
+both. On the output every region must fit inside the mode (rotated and
+scaled; 3840x2160 with no mode) and must not overlap another region.
+`signage-config`, the dashboard's `validate.py` and `checkGeometry()` in
+`layouts.mjs` check the same rules, and only when a region is set, so a
+config without them works whatever its mode. `signage-config` passes the
+keys into `display.json`, and the player reloads when the geometry changes.
+
 How it's drawn:
 
-- `#layers`, the canvas every layer renders into, is fixed at 2760x2565 at
-  the top left of the output. The header's output position is its canvas
-  position, so it needs no copy.
+- `#layers`, the canvas every layer renders into, is fixed at the canvas
+  size (2760x2565) at the top left of the output. The header's output
+  position is its canvas position, so it needs no copy. (With custom
+  geometry, the first region whose output position equals its canvas
+  position is shown in place like this; every other region is a view.)
 - Each leg is a "view": a div at its output position, clipped to the leg's
   size, holding its own 2760x2565 canvas root shifted so the leg's rect
   lands in it. Every layer has a container in each root, and the player
@@ -326,9 +341,10 @@ How it's drawn:
   out differently in each copy, so it may not line up at the seams. A
   graphic that wants seamless random motion can seed its own generator,
   for example from the start time.
-- A black mask covers the canvas outside the header on the output.
-- The status screen and the update bar go in the header, sized as if it
-  were a 16:9 screen of the header's height.
+- A black mask covers the canvas outside the header on the output (the
+  whole output when no region is in place).
+- The status screen and the update bar go in the header, at its output
+  position, sized as if it were a 16:9 screen of the header's height.
 
 Checked in Firefox ESR 153 headless at 3840x2160 with a test pattern of the
 cabinet grid: the strips show rows 7-18 of the legs, down to the canvas

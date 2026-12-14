@@ -3,7 +3,8 @@
 // See docs/player.md for the behaviour and the content.json contract.
 import { isEligible, problems } from "./eligibility.mjs";
 import { esc, getJson, dashboardState, startUpdateBar } from "./status.mjs";
-import { setupDisplay, spanOutputs, wantedLayout } from "./display.mjs";
+import { SCREEN, setupDisplay, spanOutputs, wantedLayout } from "./display.mjs";
+import { layoutKey } from "./layouts.mjs";
 import { startPerf, markVisible, markHidden } from "./perf.mjs";
 import { openTransition, transitionFor } from "./transitions.mjs";
 
@@ -437,9 +438,10 @@ const layersEl = document.getElementById("layers");
 // logical canvas sliced to the LED controller. Fixed for the page's life;
 // a change in display.json reloads the page.
 // On a sliced layout every graphic runs once per canvas root (ROOTS).
-const LAYOUT = (await wantedLayout()) || "screen";
+const LAYOUT = (await wantedLayout()) || SCREEN;
+const LAYOUT_KEY = layoutKey(LAYOUT);
 const { display: DISPLAY, roots: ROOTS } = setupDisplay(LAYOUT, layersEl, document.getElementById("frame"),
-    LAYOUT === "screen" ? await spanOutputs() : null);
+    LAYOUT === SCREEN ? await spanOutputs() : null);
 log(`layout ${DISPLAY.layout}${DISPLAY.outputs ? ` across ${DISPLAY.outputs.map((o) => o.name).join(" + ")}` : ""}, canvas ${DISPLAY.width}x${DISPLAY.height}, ${ROOTS.length} cop${ROOTS.length === 1 ? "y" : "ies"}`);
 const runners = new Map(); // layer key -> LayerRunner
 let content = null, rev = null, contentError = "";
@@ -467,8 +469,8 @@ function reconcile(next) {
 
 async function poll() {
     const layout = await wantedLayout();
-    if (layout && layout !== DISPLAY.layout) {
-        log(`layout changed to ${layout}; reloading`);
+    if (layout && layoutKey(layout) !== LAYOUT_KEY) {
+        log(`layout changed to ${layout.name}${layout.name === DISPLAY.layout ? " (geometry)" : ""}; reloading`);
         location.reload();
         return;
     }

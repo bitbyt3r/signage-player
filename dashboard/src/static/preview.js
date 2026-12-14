@@ -6,12 +6,15 @@
 // exactly as a device check-in would, and hands the result to the worker; the
 // player picks it up on its next 2-second poll.
 
+import { resolveLayout } from "./player/layouts.mjs";
+
 let h, api;
 export function initPreview(deps) { ({ h, api } = deps); }
 
 // Frame sizes: the arch plays as its canvas (?view=canvas: one copy, the door
 // hatched, scaled to fit), as people see it, not as the controller's output.
-const SIZES = { screen: [1920, 1080], arch: [2760, 2565] };
+// A device's own arch geometry can make its canvas another size.
+const SIZES = { screen: [1920, 1080], arch: resolveLayout("arch").canvas };
 const VIEW = { arch: "&view=canvas" };
 const REFRESH_MS = 20000;   // picks up newly activated package versions, renews zip links
 const DEBOUNCE_MS = 450;
@@ -88,9 +91,11 @@ export function previewPanel(getDraft) {
     try {
       const [r, sw] = await Promise.all([api("POST", "/api/preview", body), worker()]);
       if (n !== seq || stopped) return;
-      await post(sw, { type: "preview", id: sid, content: r.content, layout: r.layout, outputs: r.outputs });
+      await post(sw, { type: "preview", id: sid, content: r.content, layout: r.layout, outputs: r.outputs, geometry: r.geometry });
       // A device spanning several monitors: the page is their combined size.
-      const spanSize = r.outputs?.length ? [Math.max(...r.outputs.map((o) => o.x + o.width)), Math.max(...r.outputs.map((o) => o.y + o.height))] : null;
+      // A sliced layout: its canvas, with the device's geometry.
+      const spanSize = r.outputs?.length ? [Math.max(...r.outputs.map((o) => o.x + o.width)), Math.max(...r.outputs.map((o) => o.y + o.height))]
+        : resolveLayout(r.layout, r.geometry)?.canvas || null;
       err.replaceChildren();
       const spanKey = r.outputs ? r.outputs.map((o) => `${o.name}:${o.width}x${o.height}`).join(",") : "";
       if (r.layout !== layout || String(spanSize) !== String(size)) {

@@ -557,6 +557,47 @@ def test_display_span(aws):
     assert call("POST", "/api/preview", {"program": draft}, token)[1]["outputs"] is None
 
 
+def test_arch_geometry_settings(aws):
+    token = login()
+    did, dtok = enroll("52:54:00:00:00:66")
+    # The stick runs the arch at a mode the moved leg doesn't fit in.
+    call("POST", "/device/checkin", {"status": {"config": {"base": {"display": {"layout": "arch", "mode": "3840x2000"}}}}},
+         device=(did, dtok))
+    left = [0, 900, 360, 1665, 2760, 400]
+    s, r = call("PATCH", f"/api/devices/{did}", {"settings": {"display": {"arch_left": left}}}, token)
+    assert s == 400 and any("outside the 3840x2000 output" in e for e in r["errors"]), r
+    # With the controller's mode it fits; the header reaching into the legs is fine.
+    header = [0, 0, 2760, 1005, 0, 0]
+    left = [0, 900, 360, 1665, 2760, 0]
+    s, r = call("PATCH", f"/api/devices/{did}", {"settings": {"display": {"mode": "3840x2160", "arch_header": header, "arch_left": left}}}, token)
+    assert s == 200, r
+    assert r["settings"]["display"]["arch_left"] == left
+    # Two regions on the same output pixels.
+    s, r = call("PATCH", f"/api/devices/{did}", {"settings": {"display": {"arch_right": [2280, 945, 480, 1620, 2800, 0]}}}, token)
+    assert s == 400 and any("overlaps left" in e for e in r["errors"]), r
+    # The preview gets the device's geometry for the player's display.json.
+    upload_package(token, make_zip("1.0.0"))
+    draft = {"name": "x", "layers": [{"name": "Main", "layer": 10, "items": [{"package": "magfest-lower-third", "duration": 5}]}]}
+    r = call("POST", "/api/preview", {"program": draft, "device_id": did}, token)[1]
+    assert r["layout"] == "arch"
+    assert r["geometry"]["arch_header"] == header and r["geometry"]["arch_left"] == left and r["geometry"]["mode"] == "3840x2160"
+    assert call("POST", "/api/preview", {"program": draft, "layout": "arch"}, token)[1]["geometry"] == {}
+    # A stick built with geometry passes the device's own check.
+    s, r = call("POST", "/api/stick-config", {"display": {"layout": "arch", "arch_header": header}}, token)
+    assert s == 200, r
+    import tomllib
+    assert tomllib.loads(r["config"])["display"]["arch_header"] == header
+    sc = ROOT.parent / "mkosi.extra/usr/lib/signage/signage-config"
+    if sc.exists():
+        import subprocess
+        import tempfile
+        with tempfile.NamedTemporaryFile("w", suffix=".toml") as f:
+            f.write(r["config"])
+            f.flush()
+            out = subprocess.run([sys.executable, str(sc), "--check", f.name], capture_output=True, text=True)
+            assert out.returncode == 0, out.stdout
+
+
 def test_player_served_for_preview(aws):
     s, body = call("GET", "/static/player/index.html")
     assert s == 200 and "player" in body

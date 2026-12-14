@@ -43,6 +43,15 @@ rotation = 0
 # map the LED controller expects (header at the top left, then the left
 # and right leg strips). With "arch", mode defaults to "3840x2160".
 # layout = "screen"
+# The arch's regions, if they aren't the built-in ones: for each, the part
+# of the canvas it shows and where that goes on the output, as
+# [x, y, width, height, output_x, output_y] in pixels. Regions may overlap
+# on the canvas (the overlap shows on both); on the output each one must
+# fit inside the mode and not overlap another. The dashboard's device page
+# has an editor for these. The built-in values:
+# arch_header = [0, 0, 2760, 945, 0, 0]
+# arch_left = [0, 945, 360, 1620, 2760, 0]
+# arch_right = [2280, 945, 480, 1620, 3120, 0]
 # One page across several monitors, e.g. two screens side by side: list
 # the connectors left to right. Other outputs are turned off, and mode,
 # rotation and scale apply to each one. Only with the screen layout.
