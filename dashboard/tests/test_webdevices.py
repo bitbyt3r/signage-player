@@ -128,6 +128,76 @@ def test_checkin(aws):
     assert call("GET", "/api/webdevices/tv-1/perf", token=tok)[0] == 404
 
 
+def test_sessions(aws):
+    """Several browsers on one ID: each is its own row, with its own details,
+    graphs and refresh."""
+    tok = login()
+    call("POST", "/api/webdevices", {"id": "wall"}, token=tok)
+    now = time.time()
+    for sid, br, fps in (("s-aaaa", "Chrome 131", 60.0), ("s-bbbb", "Firefox 128", 30.0)):
+        s, d = call("POST", "/web/checkin", {"id": "wall", "session": sid, "env": {"browser": br},
+                                             "perf": [{"t": now - 5, "fps": fps}]})
+        assert s == 200 and d["session"] == sid and d["reload_rev"] == 0
+    assert call("POST", "/web/checkin", {"id": "wall", "session": "bad id"})[0] == 400
+
+    s, v = call("GET", "/api/webdevices/wall", token=tok)
+    sess = {x["id"]: x for x in v["sessions"]}
+    assert set(sess) == {"s-aaaa", "s-bbbb"} and v["online_sessions"] == 2
+    assert sess["s-aaaa"]["summary"]["browser"] == "Chrome 131" and sess["s-bbbb"]["summary"]["fps"] == 30.0
+    assert sess["s-bbbb"]["status"] == {"browser": "Firefox 128"}
+    lst = call("GET", "/api/webdevices", token=tok)[1]["devices"]
+    assert len(lst[0]["sessions"]) == 2 and "status" not in lst[0]["sessions"][0]
+
+    # Graphs per browser, not mixed.
+    assert [x["fps"] for x in call("GET", "/api/webdevices/wall/perf?session=s-aaaa", token=tok)[1]["samples"]] == [60.0]
+    assert [x["fps"] for x in call("GET", "/api/webdevices/wall/perf?session=s-bbbb", token=tok)[1]["samples"]] == [30.0]
+    assert call("GET", "/api/webdevices/wall/perf?session=nope", token=tok)[0] == 404
+
+    # Refresh one browser: only it reloads. Refresh the device: both do.
+    s, x = call("POST", "/api/webdevices/wall/sessions/s-bbbb/reload", token=tok)
+    assert s == 200 and x["reload_rev"] == 1 and x["refreshing"]
+    assert call("POST", "/web/checkin", {"id": "wall", "session": "s-aaaa", "reload_rev": 0})[1]["reload_rev"] == 0
+    assert call("POST", "/web/checkin", {"id": "wall", "session": "s-bbbb", "reload_rev": 0})[1]["reload_rev"] == 1
+    call("POST", "/web/checkin", {"id": "wall", "session": "s-bbbb", "reload_rev": 1})
+    call("POST", "/api/webdevices/wall/reload", token=tok)
+    v = call("GET", "/api/webdevices/wall", token=tok)[1]
+    assert v["refreshing"] and v["reload_rev"] == 1 and v["reloaded_rev"] == 0
+    assert call("POST", "/web/checkin", {"id": "wall", "session": "s-aaaa", "reload_rev": 0})[1]["reload_rev"] == 1
+    assert call("POST", "/web/checkin", {"id": "wall", "session": "s-bbbb", "reload_rev": 1})[1]["reload_rev"] == 2
+    call("POST", "/web/checkin", {"id": "wall", "session": "s-aaaa", "reload_rev": 1})
+    call("POST", "/web/checkin", {"id": "wall", "session": "s-bbbb", "reload_rev": 2})
+    v = call("GET", "/api/webdevices/wall", token=tok)[1]
+    assert not v["refreshing"] and v["reloaded_rev"] == 1
+
+    # Name one; forget the other.
+    s, x = call("PATCH", "/api/webdevices/wall/sessions/s-aaaa", {"name": "Stage left"}, token=tok)
+    assert s == 200 and x["name"] == "Stage left"
+    assert call("DELETE", "/api/webdevices/wall/sessions/s-bbbb", token=tok)[0] == 200
+    v = call("GET", "/api/webdevices/wall", token=tok)[1]
+    assert [x["id"] for x in v["sessions"]] == ["s-aaaa"] and v["sessions"][0]["name"] == "Stage left"
+
+    # A page from before sessions gets one per address and browser; a
+    # probe (the enroll page asking if its ID exists) records nothing.
+    s, d = call("POST", "/web/checkin", {"id": "wall"})
+    assert d["session"].startswith("legacy-")
+    call("POST", "/web/checkin", {"id": "wall", "probe": True})
+    assert len(call("GET", "/api/webdevices/wall", token=tok)[1]["sessions"]) == 2
+
+    call("DELETE", "/api/webdevices/wall", token=tok)
+    assert call("GET", "/api/webdevices", token=tok)[1]["devices"] == []
+
+
+def test_sessions_capped(aws, monkeypatch):
+    import webdevices
+    monkeypatch.setattr(webdevices, "SESSIONS_MAX", 3)
+    tok = login()
+    call("POST", "/api/webdevices", {"id": "kiosk"}, token=tok)
+    for n in range(5):
+        call("POST", "/web/checkin", {"id": "kiosk", "session": f"s{n}"})
+    ids = {x["id"] for x in call("GET", "/api/webdevices/kiosk", token=tok)[1]["sessions"]}
+    assert len(ids) == 3 and "s4" in ids
+
+
 def test_pairing(aws):
     tok = login()
     s, d = call("POST", "/web/pair", {"env": {"browser": "Firefox 128"}, "id": "kiosk-9"})

@@ -372,6 +372,18 @@ layout and per-device graphic parameters all behave the same.
   power-efficiently). *Performance* graphs frame time and frame rate (the
   player's own timings), main-thread time lost to long tasks, and the JS
   heap (the last two in Chromium-based browsers only).
+- **Several browsers on one ID** (a video wall, the same program in every
+  room): each page checks in as its own *session*, so the Software list
+  shows the device with a row per browser under it, and the device's page
+  has *Browsers showing it*: pick one to see its browser details, codecs and
+  performance graphs (kept per browser, never mixed). Each row can be named,
+  refreshed on its own (*Refresh page* at the top still reloads them all) or
+  forgotten. The session ID is kept in the browser's localStorage; a second
+  tab of the same browser gets `-2`. Add `&session=<name>` to a screen's
+  link to name it there and keep it stable on players that wipe their
+  storage. Sessions unseen for 7 days are dropped (up to 50 per device).
+  Pages loaded before this change report as one session per address and
+  browser until they reload.
 - **Offline**: the page hands content to the dashboard's service worker
   (`sw.js`), which keeps it and the package zips in the browser's cache, so
   playback continues through network loss, and the page starts again from

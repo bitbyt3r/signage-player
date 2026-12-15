@@ -36,6 +36,21 @@ function sizeText(d) {
   return "";
 }
 
+const sessionHash = (id, sid) => `#/software/${encodeURIComponent(id)}/${encodeURIComponent(sid)}`;
+const sessionName = (x) => x.name || (x.named ? x.id : `${x.summary.browser || "Browser"}${x.summary.os ? ` on ${x.summary.os}` : ""} · ${x.id}`);
+
+/** Browser, Renders at and Frame rate cells for a device or one of its sessions. */
+function browserCells(x, pending) {
+  return [
+    h("td", {}, x.summary.browser || h("span", { class: "muted" }, "never opened"),
+      x.summary.os ? h("div", { class: "muted small" }, x.summary.os) : ""),
+    h("td", { class: "mono" }, sizeText(x)),
+    h("td", {}, x.online ? fpsText(x.summary.fps) : h("span", { class: "muted" }, "–"),
+      x.online && x.summary.visible === false ? h("div", { class: "warn small" }, "page hidden") : "",
+      pending ? h("div", { class: "muted small" }, "refreshing…") : ""),
+  ];
+}
+
 function fpsText(fps) {
   if (fps == null) return h("span", { class: "muted" }, "–");
   return h("span", { class: fps < 24 ? "bad" : fps < 50 ? "warn" : "" }, `${Math.round(fps)} fps`);
@@ -117,27 +132,38 @@ export async function viewSoftware() {
   }
 
   function render() {
-    online.textContent = `${devices.filter((x) => x.online).length} of ${devices.length} online`;
-    tbody.replaceChildren(...devices.map((dev) => {
+    const screens = devices.reduce((n, x) => n + Math.max(1, x.sessions.length), 0);
+    const live = devices.reduce((n, x) => n + x.online_sessions, 0);
+    online.textContent = `${live} of ${screens} screens online`;
+    tbody.replaceChildren(...devices.flatMap((dev) => {
       const cb = h("input", { type: "checkbox", checked: selected.has(dev.id), "aria-label": `Select ${dev.name}`, onchange: (e) => {
         e.target.checked ? selected.add(dev.id) : selected.delete(dev.id);
         bulkBar.hidden = !selected.size;
         count.textContent = `${selected.size} selected`;
       } });
-      const pending = dev.reload_rev > dev.reloaded_rev && dev.online;
-      return h("tr", {},
+      const multi = dev.sessions.length > 1;
+      const pending = dev.refreshing;
+      const row = h("tr", {},
         h("td", {}, cb),
         h("td", {}, h("span", { class: `dot ${dev.online ? "on" : "off"}` }), h("a", { href: `#/software/${encodeURIComponent(dev.id)}` }, dev.name),
           dev.label ? h("div", { class: "muted small mono" }, dev.id) : ""),
         h("td", {}, programs[dev.program_id]?.name || h("span", { class: "muted" }, "none")),
-        h("td", {}, dev.summary.browser || h("span", { class: "muted" }, "never opened"),
-          dev.summary.os ? h("div", { class: "muted small" }, dev.summary.os) : ""),
-        h("td", { class: "mono" }, sizeText(dev)),
-        h("td", {}, dev.online ? fpsText(dev.summary.fps) : h("span", { class: "muted" }, "–"),
-          dev.online && dev.summary.visible === false ? h("div", { class: "warn small" }, "page hidden") : "",
-          pending ? h("div", { class: "muted small" }, "refreshing…") : ""),
+        ...(multi
+          ? [h("td", { colspan: 3 }, h("strong", {}, `${dev.sessions.length} browsers`), h("span", { class: "muted" }, ` · ${dev.online_sessions} online`),
+            pending ? h("div", { class: "muted small" }, "refreshing…") : "")]
+          : browserCells(dev, pending)),
         h("td", { title: dev.last_seen ? new Date(dev.last_seen * 1000).toLocaleString() : "" }, ago(dev.last_seen)),
         h("td", {}, h("button", { class: "small ghost", title: playUrl(dev.id), onclick: () => copy(playUrl(dev.id), "Player link copied") }, "Copy link")));
+      if (!multi) return [row];
+      // Each browser on its own row under the device.
+      return [row, ...dev.sessions.map((x) => h("tr", { class: "session-row" },
+        h("td", {}),
+        h("td", { colspan: 2, style: "padding-left:24px" }, h("span", { class: `dot ${x.online ? "on" : "off"}` }),
+          h("a", { href: sessionHash(dev.id, x.id) }, sessionName(x)),
+          h("div", { class: "muted small" }, [x.name || x.named ? x.id : "", x.ip].filter(Boolean).join(" · "))),
+        ...browserCells(x, x.refreshing),
+        h("td", { title: x.last_seen ? new Date(x.last_seen * 1000).toLocaleString() : "" }, ago(x.last_seen)),
+        h("td", {})))];
     }));
     if (!devices.length) {
       tbody.replaceChildren(h("tr", {}, h("td", { colspan: 8, class: "empty" },
@@ -347,13 +373,48 @@ function displayForm(dev, onSave) {
   h("button", { class: "primary", type: "submit" }, "Save layout"));
 }
 
-export async function viewSoftwareDevice(id) {
+/** The browsers showing a device, one row each; picking one shows its
+ * details and graphs below. */
+function sessionsList(dev, current, { onPick, onReload, onForget, onRename }) {
+  if (!dev.sessions.length) return h("p", { class: "muted small" }, "No browser has opened it yet.");
+  return h("div", { class: "table-wrap" }, h("table", { class: "small" },
+    h("thead", {}, h("tr", {}, h("th", {}, "Browser"), h("th", {}, "Renders at"), h("th", {}, "Frame rate"), h("th", {}, "Address"),
+      h("th", {}, "Last check-in"), h("th", {}, ""))),
+    h("tbody", {}, dev.sessions.map((x) => h("tr", { class: x.id === current ? "selected" : "", style: x.id === current ? "background:var(--hover, rgba(127,127,127,.12))" : "" },
+      h("td", {}, h("span", { class: `dot ${x.online ? "on" : "off"}` }),
+        h("a", { href: sessionHash(dev.id, x.id), onclick: (e) => { e.preventDefault(); onPick(x.id); } }, sessionName(x)),
+        h("div", { class: "muted small" }, [x.name || x.named ? x.id : "", x.summary.os, `since ${ago(x.first_seen)}`].filter(Boolean).join(" · "))),
+      h("td", { class: "mono" }, sizeText(x)),
+      h("td", {}, x.online ? fpsText(x.summary.fps) : h("span", { class: "muted" }, "–"),
+        x.online && x.summary.visible === false ? h("div", { class: "warn small" }, "page hidden") : "",
+        x.refreshing ? h("div", { class: "muted small" }, "refreshing…") : ""),
+      h("td", { class: "mono" }, x.ip),
+      h("td", { title: new Date(x.last_seen * 1000).toLocaleString() }, ago(x.last_seen)),
+      h("td", {}, h("div", { class: "row", style: "flex-wrap:nowrap" },
+        h("button", { class: "small ghost", title: "Name this browser", onclick: () => onRename(x) }, "Name"),
+        h("button", { class: "small ghost", title: "Reload only this browser's page", onclick: () => onReload(x) }, "Refresh"),
+        h("button", { class: "small ghost danger", title: "Drop this row (a browser that's gone). If it's still open it comes back at its next check-in.",
+          onclick: () => onForget(x) }, "Forget"))))))));
+}
+
+export async function viewSoftwareDevice(id, sessionId = "") {
   let dev = await api("GET", `/api/webdevices/${encodeURIComponent(id)}`);
   const programs = (await api("GET", "/api/programs")).programs;
   const base = `/api/webdevices/${encodeURIComponent(id)}`;
   const title = h("h1");
   const statusBox = h("div");
   const codecBox = h("div");
+  const sessionsBox = h("div");
+  const sessionsCount = h("span", { class: "muted small" });
+  const browserTitle = h("h2", {}, "Browser");
+  // The session shown in Browser, Media codecs and Performance: the one in
+  // the URL, else the most recently seen.
+  let sid = sessionId;
+  const current = () => dev.sessions.find((x) => x.id === sid) || dev.sessions[0];
+  const shown = () => {
+    const x = current();
+    return x ? { ...x, id: dev.id } : dev;
+  };
   const save = async (body, msg) => {
     dev = await api("PATCH", base, body);
     toast(msg);
@@ -361,8 +422,42 @@ export async function viewSoftwareDevice(id) {
   };
   const draw = () => {
     title.replaceChildren(h("span", { class: `dot ${dev.online ? "on" : "off"}` }), dev.name);
-    statusBox.replaceChildren(webStatus(dev));
-    codecBox.replaceChildren(codecTable(dev.status?.codecs));
+    const x = current();
+    const many = dev.sessions.length > 1;
+    browserTitle.textContent = many && x ? `Browser: ${sessionName(x)}` : "Browser";
+    sessionsCount.textContent = dev.sessions.length ? `${dev.online_sessions} of ${dev.sessions.length} online` : "";
+    sessionsBox.replaceChildren(sessionsList(dev, x?.id, { onPick: pick, onReload: reloadOne, onForget: forget, onRename: rename }));
+    statusBox.replaceChildren(webStatus(shown()));
+    codecBox.replaceChildren(codecTable(shown().status?.codecs));
+  };
+  const pick = (s) => {
+    sid = s;
+    history.replaceState(null, "", sessionHash(id, s));
+    draw();
+    perf.setUrl(perfUrl());
+  };
+  const reloadOne = async (x) => {
+    try {
+      await api("POST", `${base}/sessions/${encodeURIComponent(x.id)}/reload`);
+      toast(x.online ? "Refreshing that browser within a few seconds" : "That browser reloads when it next checks in");
+      await refresh();
+    } catch (e) { toast(e.message); }
+  };
+  const forget = async (x) => {
+    if (!confirm(`Forget ${sessionName(x)}? If it's still open it shows up again at its next check-in.`)) return;
+    try {
+      await api("DELETE", `${base}/sessions/${encodeURIComponent(x.id)}`);
+      if (sid === x.id) sid = "";
+      await refresh();
+    } catch (e) { toast(e.message); }
+  };
+  const rename = async (x) => {
+    const n = prompt("Name this browser (blank: by its browser and session ID)", x.name || "");
+    if (n == null) return;
+    try {
+      await api("PATCH", `${base}/sessions/${encodeURIComponent(x.id)}`, { name: n });
+      await refresh();
+    } catch (e) { toast(e.message); }
   };
 
   const program = h("select", { onchange: async (e) => {
@@ -401,11 +496,14 @@ export async function viewSoftwareDevice(id) {
     } catch (x) { toast(x.message); }
   };
 
-  const perf = perfPanel(id, { url: `${base}/perf`, web: true });
+  const perfUrl = () => (current() ? `${base}/perf?session=${encodeURIComponent(current().id)}` : `${base}/perf`);
+  const perf = perfPanel(id, { url: perfUrl(), web: true });
   let perfAt = Date.now();
   const refresh = async () => {
     dev = await api("GET", base);
+    const before = perf.url;
     draw();
+    if (perfUrl() !== before) perf.setUrl(perfUrl());
     if (Date.now() - perfAt > 15000 && perf.querySelector(".perf-tip")?.hidden !== false) {
       perfAt = Date.now();
       perf.load();
@@ -418,8 +516,12 @@ export async function viewSoftwareDevice(id) {
       h("div", {}, h("a", { href: "#/software", class: "small" }, "← Software devices"), title,
         h("div", { class: "muted small" }, "Software player · ", h("code", {}, dev.id))),
       h("div", { class: "row" },
-        h("button", { title: "Reload the player page in the browser", onclick: reload }, "Refresh page"),
+        h("button", { title: "Reload the player page in every browser showing it", onclick: reload }, "Refresh page"),
         h("a", { class: "button", href: playUrl(dev.id), target: "_blank", rel: "noopener" }, "Open player"))),
+    h("div", { class: "panel" }, h("div", { class: "row spread" }, h("h2", {}, "Browsers showing it"), sessionsCount),
+      h("p", { class: "muted small" }, "Each browser that opens this device's link is listed on its own. Add ",
+        h("code", {}, "&session=<name>"), " to a screen's link to name it there (and keep it the same if the browser forgets its storage)."),
+      sessionsBox),
     h("div", { class: "panel" }, h("h2", {}, "Performance, last hour"), perf),
     h("div", { class: "grid2" },
       h("div", {},
@@ -430,7 +532,7 @@ export async function viewSoftwareDevice(id) {
         h("div", { class: "panel" }, h("h2", {}, "Layout"), displayForm(dev, (display) => save({ display }, "Saved; the page applies it at its next check-in"))),
         h("div", { class: "panel" }, h("h2", {}, "Device"), about)),
       h("div", {},
-        h("div", { class: "panel" }, h("h2", {}, "Browser"), statusBox),
+        h("div", { class: "panel" }, browserTitle, statusBox),
         h("div", { class: "panel" }, h("h2", {}, "Media codecs"), codecBox),
         h("div", { class: "panel" }, h("h2", {}, "Remove"),
           h("p", { class: "muted small" }, "Removes the device. Its page shows an enroll code at its next check-in."),

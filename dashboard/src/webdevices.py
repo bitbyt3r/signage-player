@@ -17,6 +17,17 @@ the device, and the page then moves itself to /play?id=<id>.
           /api/webdevices/bulk, /api/webpair, /api/webpair/{code}
   public: /web/checkin, /web/pair, /web/pair/{code}
 
+Several browsers can open the same ID (a video wall, a TV in each room
+showing one program): each page is a *session*, with its own ID that the
+browser keeps in localStorage (or ?session=<name> in the URL), and checks in
+as that session. Sessions (sk SESSION#<sid>) keep their own browser details,
+clock, frame-rate graphs (sk SPERF#<sid>#...) and refresh number, so the
+dashboard lists every browser on its own row. The device (program,
+parameters, layout) is shared. A session not seen for SESSION_KEEP is
+dropped (DynamoDB TTL).
+
+  admin:  .../sessions/{sid} (PATCH name, DELETE), .../sessions/{sid}/reload
+
 The ID is the device's only credential: anyone with it can show that
 device's program and report as it. Software players can't run commands, so
 that's all it gives away.
@@ -24,6 +35,7 @@ that's all it gives away.
 Imported at the bottom of app.py, so it can use app's route() and helpers.
 """
 
+import hashlib
 import re
 import secrets
 import time
@@ -46,6 +58,9 @@ PAIR_TTL = 30 * 60
 PAIR_ALPHABET = "ABCDEFGHJKMNPQRSTUVWXYZ23456789"
 PAIR_RE = re.compile(rf"^[{PAIR_ALPHABET}]{{8}}$")
 IMPORT_MAX = 2000
+SESSION_RE = ID_RE
+SESSION_KEEP = 7 * 86400
+SESSIONS_MAX = 50   # per device; a new one past this replaces the longest unseen
 
 
 def pk_of(wid):
@@ -94,9 +109,66 @@ def check_program(pid):
     return pid
 
 
-def web_view(item, full=False):
-    st = c.loads(item.get("status"), {})
-    last = int(item.get("last_seen", 0))
+def session_summary(st, fps):
+    return {
+        "browser": st.get("browser", ""),
+        "os": st.get("os", ""),
+        "screen": st.get("screen") or {},
+        "viewport": st.get("viewport") or {},
+        "render": st.get("render") or {},
+        "fps": float(fps) if fps is not None else None,
+        "visible": st.get("visible"),
+        "started": st.get("started"),
+    }
+
+
+def session_view(s, item, full=False):
+    """One browser showing the device. Its reload target is the device's
+    refresh number plus its own (refreshing one session bumps only its own)."""
+    st = c.loads(s.get("status"), {})
+    last = int(s.get("last_seen", 0))
+    target = int(item.get("reload_rev", 0)) + int(s.get("reload_rev", 0))
+    v = {
+        "id": s["session"],
+        "name": s.get("name") or "",
+        "named": bool(s.get("named")),
+        "first_seen": int(s.get("first_seen", 0)),
+        "last_seen": last,
+        "online": c.now() - last <= ONLINE_GRACE,
+        "ip": s.get("ip", ""),
+        "clock_offset": float(s.get("clock_offset", 0)),
+        "content_rev": s.get("content_rev", ""),
+        "reload_rev": target,
+        "reloaded_rev": int(s.get("reloaded_rev", 0)),
+        "summary": session_summary(st, s.get("fps")),
+    }
+    v["refreshing"] = v["online"] and v["reloaded_rev"] < target
+    if full:
+        v["status"] = st
+    return v
+
+
+def sessions_of(wid):
+    return live_sessions(c.query(pk_of(wid), "SESSION#"))
+
+
+def live_sessions(items):
+    # DynamoDB can take a day or two to delete what's past its ttl.
+    return [s for s in items if int(s.get("ttl", 0)) > c.now()]
+
+
+def web_view(item, full=False, sessions=None):
+    """The device, with each browser showing it under "sessions" (most
+    recently seen first). The device-level status fields are the most
+    recently seen session's, so a one-browser device reads as before."""
+    if sessions is None:
+        sessions = sessions_of(item["id"])
+    sess = sorted((session_view(s, item, full) for s in sessions), key=lambda x: (-x["last_seen"], x["id"]))
+    top = sess[0] if sess else None
+    st = c.loads(item.get("status"), {}) if not top else top.get("status", {})
+    last = top["last_seen"] if top else int(item.get("last_seen", 0))
+    rev = int(item.get("reload_rev", 0))
+    online = [x for x in sess if x["online"]]
     v = {
         "id": item["id"],
         "name": item.get("name") or item["id"],
@@ -107,27 +179,25 @@ def web_view(item, full=False):
         "display": c.loads(item.get("display"), {}),
         "created": int(item.get("created", 0)),
         "last_seen": last,
-        "online": c.now() - last <= ONLINE_GRACE,
-        "ip": item.get("ip", ""),
-        "clock_offset": float(item.get("clock_offset", 0)),
-        "content_rev": item.get("content_rev", ""),
-        "reload_rev": int(item.get("reload_rev", 0)),
-        "reloaded_rev": int(item.get("reloaded_rev", 0)),
-        "summary": {
-            "browser": st.get("browser", ""),
-            "os": st.get("os", ""),
-            "screen": st.get("screen") or {},
-            "viewport": st.get("viewport") or {},
-            "render": st.get("render") or {},
-            "fps": item.get("fps"),
-            "visible": st.get("visible"),
-            "started": st.get("started"),
-        },
+        "online": bool(online) if sess else c.now() - last <= ONLINE_GRACE,
+        "ip": top["ip"] if top else item.get("ip", ""),
+        "clock_offset": top["clock_offset"] if top else float(item.get("clock_offset", 0)),
+        "content_rev": top["content_rev"] if top else item.get("content_rev", ""),
+        "reload_rev": rev,
+        # The device's refresh has reached every browser showing it (online
+        # ones; ones that come back reload then).
+        "reloaded_rev": (min(x["reloaded_rev"] - (x["reload_rev"] - rev) for x in (online or sess))
+                         if sess else int(item.get("reloaded_rev", 0))),
+        "summary": top["summary"] if top else session_summary(st, item.get("fps")),
+        "sessions": sess,
+        "online_sessions": len(online),
     }
-    if v["summary"]["fps"] is not None:
-        v["summary"]["fps"] = float(v["summary"]["fps"])
+    v["refreshing"] = any(x["refreshing"] for x in sess)
     if full:
         v["status"] = st
+    else:
+        for x in sess:
+            x.pop("status", None)
     return v
 
 
@@ -141,7 +211,11 @@ def new_fields(wid, name="", program_id="", notes=""):
 
 @route("GET", "/api/webdevices")
 def list_web(req):
-    devs = sorted((web_view(i) for i in c.by_kind("webdevice")), key=lambda d: (d["name"].lower(), d["id"]))
+    sess = {}
+    for s in live_sessions(c.by_kind("websession")):
+        sess.setdefault(s.get("device_id"), []).append(s)
+    devs = sorted((web_view(i, sessions=sess.get(i["id"], [])) for i in c.by_kind("webdevice")),
+                  key=lambda d: (d["name"].lower(), d["id"]))
     return resp(200, {"devices": devs, "server_time": time.time()})
 
 
@@ -281,7 +355,60 @@ def bulk_web(req):
 
 @route("GET", "/api/webdevices/{wid}/perf")
 def web_perf(req, wid):
-    return perf_response(web_item(wid)["pk"], req)
+    """?session=<sid>: that browser's samples; without it the most recently
+    seen session's (or, for a page from before sessions, the device's)."""
+    item = web_item(wid)
+    sid = req.query.get("session") or ""
+    if not sid:
+        sess = sorted(sessions_of(wid), key=lambda s: -int(s.get("last_seen", 0)))
+        if not sess:
+            return perf_response(item["pk"], req)
+        sid = sess[0]["session"]
+    return perf_response(item["pk"], req, prefix=sperf_prefix(session_item(wid, sid)["session"]))
+
+
+def sperf_prefix(sid):
+    return f"SPERF#{sid}#"
+
+
+def session_item(wid, sid):
+    s = c.get(pk_of(wid), f"SESSION#{sid}") if isinstance(sid, str) and SESSION_RE.match(sid) else None
+    if not s or int(s.get("ttl", 0)) <= c.now():
+        raise HttpError(404, "no such session")
+    return s
+
+
+@route("PATCH", "/api/webdevices/{wid}/sessions/{sid}")
+def patch_session(req, wid, sid):
+    """Name one browser ("left of the stage"), so it's told apart in the list."""
+    item = web_item(wid)
+    s = session_item(wid, sid)
+    body = req.json()
+    if "name" in body:
+        s = c.update(s["pk"], s["sk"], {"name": check_name(body["name"] or "")})
+    return resp(200, session_view(s, item, full=True))
+
+
+@route("DELETE", "/api/webdevices/{wid}/sessions/{sid}")
+def delete_session(req, wid, sid):
+    """Forget a browser (one that's gone for good). If it's still open it
+    comes back as a new row at its next check-in."""
+    web_item(wid)
+    s = session_item(wid, sid)
+    for x in c.query(s["pk"], sperf_prefix(sid)):
+        c.delete(x["pk"], x["sk"])
+    c.delete(s["pk"], s["sk"])
+    return resp(200, {"ok": True})
+
+
+@route("POST", "/api/webdevices/{wid}/sessions/{sid}/reload")
+def reload_session(req, wid, sid):
+    """Reload just this browser's page at its next check-in."""
+    item = web_item(wid)
+    s = session_item(wid, sid)
+    s = c.update(s["pk"], s["sk"], {"reload_rev": int(s.get("reload_rev", 0)) + 1})
+    item = c.update(item["pk"], "META", {"watch_until": c.now() + WATCH_SECS})
+    return resp(200, session_view(s, item, full=True))
 
 
 # ------------------------------------------------------------------ pairing (QR enrollment)
@@ -356,9 +483,33 @@ def web_checkin(req):
     item = c.get(pk_of(wid)) if isinstance(wid, str) and ID_RE.match(wid) else None
     if not item:
         raise HttpError(404, "this device ID isn't set up on the dashboard", {"unknown": True})
+    if body.get("probe"):
+        return resp(200, {"ok": True})   # an enrolling page asking whether its ID exists yet
     pk = item["pk"]
     now = time.time()
-    ch = {"last_seen": int(now), "ip": req.ip}
+    sid = body.get("session")
+    named = bool(body.get("session_named"))
+    if sid is None or sid == "":
+        # A page from before sessions: one per address and browser.
+        ua = req.headers.get("user-agent", "")
+        sid = "legacy-" + hashlib.sha256(f"{req.ip}|{ua}".encode()).hexdigest()[:10]
+        named = False
+    elif not isinstance(sid, str) or not SESSION_RE.match(sid):
+        raise HttpError(400, "bad session ID: letters, digits, dot, dash and underscore, up to 64 characters")
+    sk = f"SESSION#{sid}"
+    sess = c.get(pk, sk)
+    ch = {"last_seen": int(now), "ip": req.ip, "ttl": int(now) + SESSION_KEEP}
+    if not sess or int(sess.get("ttl", 0)) <= int(now):
+        sess = {"pk": pk, "sk": sk, "kind": "websession", "device_id": item["id"], "session": sid,
+                "first_seen": int(now), "named": named, "reload_rev": 0, "ttl": int(now) + SESSION_KEEP}
+        others = [x for x in sessions_of(item["id"]) if x["sk"] != sk]
+        for old in sorted(others, key=lambda x: int(x.get("last_seen", 0)))[:max(0, len(others) - SESSIONS_MAX + 1)]:
+            c.delete(old["pk"], old["sk"])
+        # Its reload number starts where the page is (a page that was told to
+        # reload before this session existed doesn't reload again).
+        if validate.is_int(body.get("reload_rev")):
+            sess["reload_rev"] = max(0, body["reload_rev"] - int(item.get("reload_rev", 0)))
+        c.put(sess)
     env = body.get("env")
     if isinstance(env, dict):
         data = c.dumps(env)
@@ -371,19 +522,20 @@ def web_checkin(req):
     if validate.is_int(body.get("reload_rev")):
         ch["reloaded_rev"] = body["reload_rev"]
     perf = body.get("perf")
-    ack = store_perf(pk, perf)
+    ack = store_perf(pk, perf, prefix=sperf_prefix(sid))
     if ack is not None and isinstance(perf, list):
         last = max((p for p in perf if isinstance(p, dict) and isinstance(p.get("fps"), (int, float))),
                    key=lambda p: p.get("t", 0), default=None)
         if last:
             ch["fps"] = str(round(float(last["fps"]), 1))
-    item = c.update(pk, "META", ch)
+    sess = c.update(pk, sk, ch)
     out = {
         "server_time": time.time(),
         "id": item["id"],
         "name": item.get("name") or item["id"],
         "display": c.loads(item.get("display"), {}),
-        "reload_rev": int(item.get("reload_rev", 0)),
+        "session": sid,
+        "reload_rev": int(item.get("reload_rev", 0)) + int(sess.get("reload_rev", 0)),
         "poll_interval": POLL_FAST if int(item.get("watch_until", 0)) > now else POLL,
     }
     if ack is not None:
