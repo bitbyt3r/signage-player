@@ -12,6 +12,7 @@
 // QR code that enrolls the screen from the dashboard.
 import { qrcode } from "/static/qrcode.mjs";
 import { outputSize } from "/static/player/layouts.mjs";
+import { probeHost } from "/static/host-probe.mjs";
 
 const COOKIE = "signage_device";
 const COOKIE_DAYS = 400;             // the longest browsers keep a cookie
@@ -210,6 +211,7 @@ async function environment() {
       web_codecs: "VideoDecoder" in globalThis, offscreen_canvas: "OffscreenCanvas" in globalThis,
       service_worker: !!navigator.serviceWorker?.controller },
     storage, battery,
+    host: (() => { try { return probeHost({ frame }); } catch (e) { return { error: e.message }; } })(),
     visible: document.visibilityState === "visible",
     started: started / 1000,
     url: location.href,
@@ -316,7 +318,7 @@ async function play(id) {
   await worker();
   // This page itself loaded before the worker could see it: keep a copy for
   // starting without a network (sw.js serves it from here then).
-  caches.open("signage-web-shell").then((c) => c.addAll(["/play", "/static/play.js", "/static/qrcode.mjs"])).catch(() => {});
+  caches.open("signage-web-shell").then((c) => c.addAll(["/play", "/static/play.js", "/static/qrcode.mjs", "/static/host-probe.mjs"])).catch(() => {});
   navigator.serviceWorker.addEventListener("message", (e) => {
     if (e.data?.type === "web-perf" && e.data.id === sid) onPerf(id, e.data.data);
   });

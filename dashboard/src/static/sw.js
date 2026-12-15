@@ -251,7 +251,7 @@ async function previewResponse(e, url) {
 // page still starts when the browser restarts without a network (its
 // content and packages are in the session and zip caches above).
 const SHELL_CACHE = "signage-web-shell";
-const SHELL = (p) => p === "/play" || p === "/static/play.js" || p === "/static/qrcode.mjs"
+const SHELL = (p) => p === "/play" || p === "/static/play.js" || p === "/static/qrcode.mjs" || p === "/static/host-probe.mjs"
   || p.startsWith("/static/player/");
 
 async function shellResponse(req) {
