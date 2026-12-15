@@ -861,8 +861,9 @@ def clean_sample(x):
     return out
 
 
-def store_perf(pk, perf):
-    """Store a batch of samples; returns the newest t to acknowledge (or None)."""
+def store_perf(pk, perf, prefix="PERF#"):
+    """Store a batch of samples (items sk=<prefix><ms>); returns the newest t
+    to acknowledge (or None)."""
     if not isinstance(perf, list) or not perf:
         return None
     samples = sorted((s for s in (clean_sample(x) for x in perf[:200]) if s), key=lambda s: s["t"])
@@ -870,7 +871,7 @@ def store_perf(pk, perf):
         return None
     keep = [x for x in samples if x["t"] > time.time() - PERF_TTL]   # older ones would expire at once
     if keep:
-        c.put({"pk": pk, "sk": f"PERF#{int(keep[0]['t'] * 1000):014d}", "data": c.dumps(keep),
+        c.put({"pk": pk, "sk": f"{prefix}{int(keep[0]['t'] * 1000):014d}", "data": c.dumps(keep),
                "ttl": c.now() + PERF_TTL})
     return samples[-1]["t"]
 
@@ -880,7 +881,7 @@ def device_perf(req, did):
     return perf_response(device_item(did)["pk"], req)
 
 
-def perf_response(pk, req):
+def perf_response(pk, req, prefix="PERF#"):
     """The last ?minutes= (default 60, at most 180) of a device's samples."""
     try:
         minutes = max(1, min(180, int(req.query.get("minutes", 60))))
@@ -888,8 +889,8 @@ def perf_response(pk, req):
         minutes = 60
     since = time.time() - minutes * 60
     # A batch can start up to its own length before `since`; look back a little further.
-    lo = f"PERF#{int((since - 1800) * 1000):014d}"
-    kw = {"KeyConditionExpression": Key("pk").eq(pk) & Key("sk").between(lo, "PERF#~"), "ConsistentRead": True}
+    lo = f"{prefix}{int((since - 1800) * 1000):014d}"
+    kw = {"KeyConditionExpression": Key("pk").eq(pk) & Key("sk").between(lo, f"{prefix}~"), "ConsistentRead": True}
     samples = []
     while True:
         r = c.table().query(**kw)

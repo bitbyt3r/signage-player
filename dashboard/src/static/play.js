@@ -10,6 +10,9 @@
 // /play?id=<id> plays that device and remembers the ID in a cookie (and
 // localStorage); /play alone uses the remembered ID, or with none shows a
 // QR code that enrolls the screen from the dashboard.
+//
+// Several browsers can show one ID. Each page checks in as its own session
+// (see session()), so the dashboard lists every browser separately.
 import { qrcode } from "/static/qrcode.mjs";
 import { outputSize } from "/static/player/layouts.mjs";
 import { probeHost } from "/static/host-probe.mjs";
@@ -46,8 +49,42 @@ function remember(id) {
   store.set("signage.web.id", id);
 }
 
+// ?session=<name> names this browser on the dashboard (and keeps it the same
+// in a browser that forgets its storage); it stays in the URL.
+const urlSession = (() => {
+  const s = (new URLSearchParams(location.search).get("session") || "").trim();
+  return ID_RE.test(s) ? s : "";
+})();
+
 function playUrl(id) {
-  return `/play?id=${encodeURIComponent(id)}`;
+  return `/play?id=${encodeURIComponent(id)}${urlSession ? `&session=${encodeURIComponent(urlSession)}` : ""}`;
+}
+
+// This page's session ID: ?session= if given; otherwise one this browser
+// keeps in localStorage. A second tab or window of the same browser finds
+// that one taken (a Web Lock each page holds while open) and uses -2, -3...
+function claim(name) {
+  if (!navigator.locks?.request) return Promise.resolve(true);
+  return new Promise((resolve) => {
+    navigator.locks.request(`signage.session.${name}`, { ifAvailable: true }, (lock) => {
+      resolve(!!lock);
+      return lock ? new Promise(() => {}) : undefined;   // held until the page goes
+    }).catch(() => resolve(true));
+  });
+}
+
+async function session() {
+  let base = urlSession || store.get("signage.web.session") || "";
+  if (!ID_RE.test(base)) {
+    const a = "abcdefghjkmnpqrstuvwxyz23456789", r = crypto.getRandomValues(new Uint8Array(8));
+    base = `s-${[...r].map((n) => a[n % a.length]).join("")}`;
+    store.set("signage.web.session", base);
+  }
+  for (let n = 1; n < 20; n++) {
+    const sid = n === 1 ? base : `${base.slice(0, 60)}-${n}`;
+    if (await claim(sid)) return sid;
+  }
+  return `${base.slice(0, 54)}-${Date.now().toString(36)}`;
 }
 
 function message(html) {
@@ -311,6 +348,7 @@ addEventListener("keydown", fullscreen);
 
 async function play(id) {
   const sid = `web-${id}`;
+  const session_ = await session();
   const lastKey = `signage.web.last.${id}`;
   let name = id, content = null, contentRev = "", contentAt = 0, envAt = 0, envKey = "", reloadRev = null, sentLayout = "";
   let agent = { state: "connecting" }, lastOk = 0, failures = 0;
@@ -325,7 +363,7 @@ async function play(id) {
   navigator.serviceWorker.startMessages?.();
 
   const status = () => ({
-    hostname: name, version: `software player · ${browserName()}`, addresses: `device ID ${id}`,
+    hostname: name, version: `software player · ${browserName()}`, addresses: `device ID ${id} · session ${session_}`,
     config: `${location.origin}${playUrl(id)}`,
     display: `${placed.width}x${placed.height}${placed.rotation ? ` rotated ${placed.rotation}°` : ""} in a ${innerWidth}x${innerHeight} window`,
   });
@@ -354,7 +392,7 @@ async function play(id) {
   for (;;) {
     let wait = 15;
     try {
-      const body = { id, time: Date.now() / 1000, content_rev: Date.now() - contentAt > CONTENT_RENEW_MS ? "" : contentRev,
+      const body = { id, session: session_, session_named: !!urlSession, time: Date.now() / 1000, content_rev: Date.now() - contentAt > CONTENT_RENEW_MS ? "" : contentRev,
         perf: perfQueue.slice(0, 200) };
       if (reloadRev !== null) body.reload_rev = reloadRev;
       const env = await environment();
@@ -473,7 +511,7 @@ async function pair(askedId = "") {
         // The ID this page was opened with may have been added meanwhile.
         if (askedId && ++tries % 5 === 0) {
           const c = await fetch("/web/checkin", { method: "POST", cache: "no-store",
-            headers: { "content-type": "application/json" }, body: JSON.stringify({ id: askedId }) });
+            headers: { "content-type": "application/json" }, body: JSON.stringify({ id: askedId, probe: true }) });
           if (c.ok) { location.replace(playUrl(askedId)); return; }
         }
       } catch { /* offline for a moment */ }

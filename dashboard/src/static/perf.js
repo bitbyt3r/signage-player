@@ -168,7 +168,7 @@ export function perfPanel(deviceId, { url = `/api/devices/${deviceId}/perf`, web
   }
 
   async function load() {
-    const r = await api("GET", `${url}?minutes=60`);
+    const r = await api("GET", `${url}${url.includes("?") ? "&" : "?"}minutes=60`);
     samples = r.samples;
     t1 = r.now;
     t0 = t1 - 3600;
@@ -197,5 +197,8 @@ export function perfPanel(deviceId, { url = `/api/devices/${deviceId}/perf`, web
   box.append(note);
   box.load = () => load().catch((e) => { note.textContent = e.message; box.replaceChildren(note); });
   box.load();
+  // A software device's page switches between its browsers' graphs.
+  Object.defineProperty(box, "url", { get: () => url });
+  box.setUrl = (u) => { url = u; box.load(); };
   return box;
 }

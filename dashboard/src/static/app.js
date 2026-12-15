@@ -1452,7 +1452,7 @@ async function router() {
     const [, page, id, sub] = hash.split("/");
     if (page === "devices" && id) await viewDevice(id);
     else if (page === "software" && id === "enroll") await viewEnroll(sub);
-    else if (page === "software" && id) await viewSoftwareDevice(decodeURIComponent(id));
+    else if (page === "software" && id) await viewSoftwareDevice(decodeURIComponent(id), sub ? decodeURIComponent(sub) : "");
     else if (page === "software") await viewSoftware();
     else if (page === "programs" && id) await viewProgram(id);
     else if (page === "programs") await viewPrograms();
