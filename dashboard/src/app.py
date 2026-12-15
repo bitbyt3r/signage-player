@@ -6,6 +6,7 @@
   /device/enroll           device enrollment (shared enroll token)
   /device/checkin          device check-in (Authorization: Device <id>:<token>)
   /gateway/checkin         Pearl gateway check-in (pearls.py)
+  /play, /web/...          software players in a browser (webdevices.py)
 """
 
 import base64
@@ -125,7 +126,7 @@ class Req:
 def handler(event, context=None):
     req = Req(event)
     try:
-        if req.method == "GET" and not req.path.startswith(("/api/", "/device/", "/gateway/")):
+        if req.method == "GET" and not req.path.startswith(("/api/", "/device/", "/gateway/", "/web/")):
             return static(req.path)
         for method, rx, auth, fn in ROUTES:
             m = rx.match(req.path)
@@ -152,6 +153,8 @@ def handler(event, context=None):
 def static(path):
     if path in ("", "/"):
         path = "/index.html"
+    elif path in ("/play", "/play/"):
+        path = "/play.html"   # a software player (webdevices.py)
     name = path.lstrip("/")
     if name.startswith("static/"):
         name = name[7:]
@@ -829,7 +832,9 @@ def check_params(params):
 # expires after PERF_TTL. The device page graphs the last hour.
 
 PERF_NUM = {"cpu", "cpu_max_core", "load1", "mem_used_mb", "mem_total_mb", "ff_rss_mb", "temp_cpu", "temp_gpu",
-            "gpu_busy", "fps", "frame_p50", "frame_p95", "frame_p99", "frame_max", "long_frames"}
+            "gpu_busy", "fps", "frame_p50", "frame_p95", "frame_p99", "frame_max", "long_frames",
+            # Software players (webdevices.py): what a browser can measure about itself.
+            "js_heap_mb", "js_heap_limit_mb", "long_task_pct", "long_tasks"}
 ACTIVE_KEYS = {"layer", "layer_name", "package", "version", "label", "from", "to"}
 
 
@@ -872,7 +877,11 @@ def store_perf(pk, perf):
 
 @route("GET", "/api/devices/{did}/perf")
 def device_perf(req, did):
-    item = device_item(did)
+    return perf_response(device_item(did)["pk"], req)
+
+
+def perf_response(pk, req):
+    """The last ?minutes= (default 60, at most 180) of a device's samples."""
     try:
         minutes = max(1, min(180, int(req.query.get("minutes", 60))))
     except ValueError:
@@ -880,7 +889,7 @@ def device_perf(req, did):
     since = time.time() - minutes * 60
     # A batch can start up to its own length before `since`; look back a little further.
     lo = f"PERF#{int((since - 1800) * 1000):014d}"
-    kw = {"KeyConditionExpression": Key("pk").eq(item["pk"]) & Key("sk").between(lo, "PERF#~"), "ConsistentRead": True}
+    kw = {"KeyConditionExpression": Key("pk").eq(pk) & Key("sk").between(lo, "PERF#~"), "ConsistentRead": True}
     samples = []
     while True:
         r = c.table().query(**kw)
@@ -919,6 +928,19 @@ def span_outputs(disp, connected):
     return out
 
 
+def browser_urls(content):
+    """Content for the player in a browser (the preview, software players):
+    graphics load from /packages/<id>/<version>/, which the service worker
+    (sw.js) serves out of each package's zip, fetched from these links."""
+    for layer in content["layers"]:
+        for it in package_refs(layer):
+            it["url"] = f"/packages/{urllib.parse.quote(it['package'])}/{urllib.parse.quote(it['version'])}/"
+    for p in content["packages"]:
+        p["url"] = c.s3().generate_presigned_url(
+            "get_object", Params={"Bucket": c.BUCKET, "Key": f"packages/{p['id']}/{p['version']}.zip"}, ExpiresIn=3600)
+    return content
+
+
 @route("POST", "/api/preview")
 def preview_content(req):
     body = req.json()
@@ -948,12 +970,7 @@ def preview_content(req):
     content = resolve_content({"program_id": "preview", "params": c.dumps(params)},
                               program={**clean, "id": draft.get("id") or "preview"})
     content["rev"] = c.sha256(c.dumps(content))[:16]
-    for layer in content["layers"]:
-        for it in package_refs(layer):
-            it["url"] = f"/packages/{urllib.parse.quote(it['package'])}/{urllib.parse.quote(it['version'])}/"
-    for p in content["packages"]:
-        p["url"] = c.s3().generate_presigned_url(
-            "get_object", Params={"Bucket": c.BUCKET, "Key": f"packages/{p['id']}/{p['version']}.zip"}, ExpiresIn=3600)
+    browser_urls(content)
     disp = (device or {}).get("summary", {}).get("display", {}) if device else {}
     return resp(200, {"content": content, "layout": layout, "outputs": outputs, "geometry": geometry,
                       "device": {"name": device["name"], "display": disp} if device else None})
@@ -1005,7 +1022,7 @@ def put_program(req, pid):
 
 @route("DELETE", "/api/programs/{pid}")
 def delete_program(req, pid):
-    users = [i["id"] for i in c.by_kind("device") if i.get("program_id") == pid]
+    users = [i["id"] for i in c.by_kind("device") + c.by_kind("webdevice") if i.get("program_id") == pid]
     if users:
         raise HttpError(409, f"still assigned to {len(users)} device(s)", {"devices": users})
     c.delete(f"PROGRAM#{pid}")
@@ -1474,3 +1491,5 @@ def param_options(req):
 
 # Epiphan Pearls and their gateways. Imported last: it registers routes with route().
 import pearls  # noqa: E402,F401
+# Software players (the player in any browser). Also registers routes.
+import webdevices  # noqa: E402,F401

@@ -31,8 +31,8 @@ jobs:
       - uses: actions/setup-node@v4
         with:
           node-version: "22"
-      - name: Pearl page and copy planner, arch geometry (node)
-        run: node --test tests/pearls_copy_test.mjs ../tests/pearl/room.test.mjs ../tests/player/layouts.test.mjs
+      - name: Pearl page and copy planner, software device CSV, arch geometry (node)
+        run: node --test tests/pearls_copy_test.mjs tests/software_csv_test.mjs ../tests/pearl/room.test.mjs ../tests/player/layouts.test.mjs
       - name: FAT32 builder
         run: |
           sudo apt-get install -y dosfstools

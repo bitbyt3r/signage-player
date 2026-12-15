@@ -355,3 +355,52 @@ export function overrideForm(schema, value = {}, base = {}) {
   box.getValue = get;
   return box;
 }
+
+/**
+ * A device's graphic parameters (a room, say), per package in its program,
+ * drawn into box: one overrideForm per graphic that has parameters, and a
+ * save button. save(params) stores the whole {package: {param: value}}.
+ * Used by hardware and software device pages.
+ */
+export async function deviceParams(box, { programId, params = {}, save }) {
+  if (!programId) {
+    box.replaceChildren(h("p", { class: "muted small" }, "Assign a program to set its graphics' parameters for this device."));
+    return;
+  }
+  let prog, pkgs;
+  try {
+    [prog, pkgs] = await Promise.all([api("GET", `/api/programs/${programId}`), api("GET", "/api/packages")]);
+  } catch (e) { box.replaceChildren(h("p", { class: "bad small" }, e.message)); return; }
+  const byId = Object.fromEntries(pkgs.packages.map((x) => [x.id, x]));
+  const used = [];
+  for (const l of prog.layers) for (const it of l.items) {
+    if (!it.package || used.some((u) => u.id === it.package)) continue;
+    const pkg = byId[it.package];
+    const ver = pkg?.versions.find((v) => v.version === (it.version || pkg.active_version));
+    if (ver?.schema?.properties) used.push({ id: it.package, name: pkg.name || it.package, schema: withOrder(ver.schema, ver.schema_order, ver.schema_json), base: it.data || {} });
+  }
+  if (!used.length) {
+    box.replaceChildren(h("p", { class: "muted small" }, "None of this program's graphics have parameters."));
+    return;
+  }
+  const forms = used.map((u) => ({ ...u, form: overrideForm(u.schema, params?.[u.id] || {}, u.base) }));
+  const err = h("div");
+  box.replaceChildren(
+    h("p", { class: "muted small" }, "Values set here replace the program's for this device only, in every item of that graphic."),
+    ...forms.map((f) => h("div", { class: "param-pkg" }, forms.length > 1 ? h("h3", {}, f.name) : "", f.form)),
+    err,
+    h("button", { class: "primary", type: "button", onclick: async () => {
+      err.replaceChildren();
+      const next = { ...(params || {}) };
+      try { for (const f of forms) next[f.id] = f.form.getValue(); }
+      catch (e) { return err.replaceChildren(h("div", { class: "bad" }, e.message)); }
+      for (const k of Object.keys(next)) if (!Object.keys(next[k]).length) delete next[k];
+      try {
+        await save(next);
+        params = next;
+      } catch (e) {
+        err.replaceChildren(h("div", { class: "bad" }, e.message),
+          e.errors?.length ? h("ul", { class: "errors" }, e.errors.map((x) => h("li", {}, x))) : "");
+      }
+    } }, "Save parameters"));
+}
