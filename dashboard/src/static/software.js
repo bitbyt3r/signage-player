@@ -325,7 +325,34 @@ function webStatus(dev) {
       : h("span", { class: "warn" }, "not yet; it plays offline from its next load")),
     st.storage ? row("Storage", `${gb(st.storage.usage)} of ${gb(st.storage.quota)}`, st.storage.persisted ? "" : h("span", { class: "muted" }, " · the browser may clear it")) : null,
     st.battery ? row("Battery", `${Math.round(st.battery.level * 100)}%${st.battery.charging ? ", charging" : ""}`) : null,
-    row("Page", st.started ? `loaded ${ago(st.started)}` : "?", dev.content_rev ? h("span", { class: "muted mono" }, ` · content ${dev.content_rev}`) : ""));
+    row("Page", st.started ? `loaded ${ago(st.started)}` : "?", dev.content_rev ? h("span", { class: "muted mono" }, ` · content ${dev.content_rev}`) : ""),
+    row("Host page", hostReport(st.host)));
+}
+
+// What the page hosting the player has that a plain browser tab wouldn't
+// (static/host-probe.mjs): an app's bridge objects, injected globals,
+// wrapped functions, added elements.
+export function hostReport(x) {
+  if (!x) return h("span", { class: "muted" }, "not reported yet");
+  if (x.error) return h("span", { class: "warn" }, `probe failed: ${x.error}`);
+  if (x.clean) return h("span", { class: "ok" }, "a plain browser page: nothing injected that it can see");
+  const list = (title, items) => (items?.length
+    ? h("div", { class: "small" }, h("span", { class: "muted" }, `${title}: `), h("span", { class: "mono" }, items.join(", "))) : null);
+  const g = (e) => `${e.name} (${e.why === "not in a blank page" ? e.type : e.why})${e.keys?.length ? ` { ${e.keys.slice(0, 12).join(", ")}${e.keys.length > 12 ? ", …" : ""} }` : ""}`;
+  return h("div", {},
+    h("span", { class: "warn" }, x.vendor_hint ? "Injected by the host (names mention FWI/Poppulo or signage)" : "The host has added to the page"),
+    (x.bridges || []).map((b) => h("div", { class: "small" }, h("b", {}, b.name), b.keys?.length ? h("span", { class: "mono muted" }, ` { ${b.keys.slice(0, 12).join(", ")} }`) : "")),
+    list("Globals", (x.globals || []).map(g)),
+    list("window.external", x.external),
+    list("navigator", x.navigator),
+    list("document", x.document),
+    list("chrome", x.chrome),
+    list("Wrapped functions", x.patched),
+    list("Added elements", x.elements),
+    list("User agent extras", x.ua_tokens),
+    list("Player frame globals", (x.frame?.globals || []).map(g)),
+    list("Player frame wrapped", x.frame?.patched),
+    x.baseline === false ? h("div", { class: "muted small" }, "No blank-page baseline (frames blocked); only shape checks ran.") : null);
 }
 
 function displayForm(dev, onSave) {

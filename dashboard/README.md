@@ -384,6 +384,22 @@ layout and per-device graphic parameters all behave the same.
   storage. Sessions unseen for 7 days are dropped (up to 50 per device).
   Pages loaded before this change report as one session per address and
   browser until they reload.
+- **Host page**: when the page runs inside a signage app's web view (Four
+  Winds/Poppulo Content Player, BrightSign, Tizen, webOS, a Windows or
+  Android app) or a browser with extensions, that host may add objects or
+  scripts to it. Poppulo doesn't document an API for hosted pages, so
+  `static/host-probe.mjs` looks for anything a plain page wouldn't have:
+  known bridges (CefSharp, WebView2 `chrome.webview`, WKWebView, Electron,
+  Tizen, webOS, BrightSign…), globals that aren't built-ins (compared with a
+  fresh blank frame, and any script function or classless object at global
+  scope, listed with their methods), extra members on `navigator`,
+  `document`, `window.external` and `chrome`, built-ins that have been
+  wrapped (`fetch`, `XMLHttpRequest`, `console`…), elements added to the
+  page or scripts from other sites, and extra user agent tokens. It checks
+  the player's frame as well, and the device page shows the result under
+  *Host page*, flagging names that mention FWI, Poppulo or signage. It
+  only reads, so it can't see what a host injects into an isolated world
+  (as extensions' content scripts are) or does from outside the page.
 - **Offline**: the page hands content to the dashboard's service worker
   (`sw.js`), which keeps it and the package zips in the browser's cache, so
   playback continues through network loss, and the page starts again from
