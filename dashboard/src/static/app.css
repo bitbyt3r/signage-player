@@ -232,3 +232,8 @@ pre.result { background: var(--code); border-radius: 6px; padding: 8px; max-heig
 .arch-table td, .arch-table th { padding: 3px 6px; }
 .arch-swatch { display: inline-block; width: 10px; height: 10px; border-radius: 2px; margin-right: 6px; }
 .arch-tools { margin: 6px 0; }
+/* Devices: Hardware / Software tabs */
+.tabs { display: flex; gap: 4px; border-bottom: 1px solid var(--line); margin: 8px 0 16px; }
+.tabs a { padding: 7px 14px; color: var(--muted); border: 1px solid transparent; border-bottom: 0; border-radius: 7px 7px 0 0; margin-bottom: -1px; }
+.tabs a.active { color: var(--ink); background: var(--panel); border-color: var(--line); }
+.tabs a:hover { text-decoration: none; color: var(--ink); }

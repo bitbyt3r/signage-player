@@ -333,6 +333,60 @@ dashboard/scripts/signage-upload --list
 comes from the manifest: bump it with every change, because changed files
 under an existing version are refused (identical files are a no-op).
 
+## Software players
+
+A *software device* is the player in an ordinary web browser (a smart TV,
+a kiosk PC, a laptop on a projector), with no install stick. It runs the
+same player files as the signs, so programs, transitions, layers, the arch
+layout and per-device graphic parameters all behave the same.
+
+- **Adding them**: *Devices → Software*. Type an ID (letters, digits,
+  `.` `-` `_`), optionally a name and a program; or *Import CSV…* with
+  columns `id, name, program, notes` (a header row may name them in any
+  order; program by name or ID). Rows whose ID exists update that device.
+  Nothing is saved if any row has a problem; the errors list the rows.
+- **The player URL** is `https://<dashboard>/play?id=<id>` (*Copy link*). The
+  page stores the ID in a cookie (and localStorage), so after a browser
+  restart `/play` alone opens the same device. An `?id=` in the URL always
+  wins and becomes the remembered one.
+- **Enrolling by QR code**: open `/play` with no ID on the screen. It shows a
+  QR code and an 8-letter code (valid 30 minutes). Scan it with a phone
+  logged in to the dashboard (or type the code under *Enroll a screen*, or
+  click it in the list of screens showing a code), then pick an existing
+  device or create one. The screen moves itself to `/play?id=<id>` within
+  3 seconds. A `/play?id=` the dashboard doesn't know shows the same code,
+  with that ID offered when creating the device.
+- **A software device's page**: program, graphic parameters, name (separate
+  from the ID), notes and *Layout*: Screen or LED arch (with the arch
+  editor), a fixed *Resolution* rendered and scaled to fit the window
+  (letterboxed; blank = the window's size), *Rotation* (counter-clockwise,
+  like a sign's) and *Scale* (CSS zoom). *Refresh page* reloads the browser
+  page at its next check-in (every 15 s, every 3 s while its page is open
+  here). *Browser* shows what the page reports: browser and OS, physical
+  and CSS screen size, pixel ratio, orientation, colour depth, gamut and
+  HDR, window size and whether it's full screen, the size the player renders
+  at, the GPU (flagged when it's software rendering), cores and memory,
+  network type and speed, clock offset, whether it holds a screen wake
+  lock, storage, and a *Media codecs* table (`canPlayType`, Media Source
+  support, and whether 1080p30 and 2160p60 decode smoothly and
+  power-efficiently). *Performance* graphs frame time and frame rate (the
+  player's own timings), main-thread time lost to long tasks, and the JS
+  heap (the last two in Chromium-based browsers only).
+- **Offline**: the page hands content to the dashboard's service worker
+  (`sw.js`), which keeps it and the package zips in the browser's cache, so
+  playback continues through network loss, and the page starts again from
+  the cache if the browser restarts without a network. Unused package
+  versions are dropped from the cache when content changes.
+- **Kiosk tips**: start the browser full screen (`chromium --kiosk
+  https://<dashboard>/play`); otherwise a click or key press on the screen
+  makes the page full screen. The page asks for a screen wake lock so the
+  display doesn't sleep.
+
+The device ID is a software player's only credential: anyone with it can
+show that device's program and report as it. Software players take no
+commands, so that is all it gives away. Use IDs you'd be happy to put in a
+URL.
+
 ## Pearls
 
 Epiphan Pearls (the panel rooms' projector boxes) have their own page,

@@ -71,20 +71,54 @@ const ZIP_CACHE = "signage-preview-zips";
 self.addEventListener("message", (e) => {
   const d = e.data || {};
   if (d.type === "preview" && d.id) {
-    const s = { content: d.content, layout: d.layout || "screen", outputs: d.outputs || null, geometry: d.geometry || {}, updated: Date.now() };
+    // A software player's page (play.js) also sends what its status screen
+    // shows (status) and its dashboard connection (agent).
+    const s = { content: d.content, layout: d.layout || "screen", outputs: d.outputs || null, geometry: d.geometry || {},
+      status: d.status || null, agent: d.agent || null, web: !!d.web, updated: Date.now() };
     sessions.set(d.id, s);
-    e.waitUntil(caches.open(SESSION_CACHE).then((c) => c.put(`/__preview/${d.id}`, new Response(JSON.stringify(s)))));
-    for (const p of d.content?.packages || []) zipFor(p).catch(() => {}); // start downloads early
+    const saved = caches.open(SESSION_CACHE).then((c) => c.put(sessionKey(d.id), new Response(JSON.stringify(s))));
+    const pkgs = d.content?.packages || [];
+    for (const p of pkgs) zipFor(p).catch(() => {}); // start downloads early
+    e.waitUntil(d.web ? Promise.all([saved, ...pkgs.map((p) => zipFor(p).catch(() => {}))]).then(pruneZips) : saved);
+    e.ports[0]?.postMessage({ type: "ok" });
+  } else if (d.type === "web-agent" && d.id) {
+    // A software player's check-in result, between content changes: kept in
+    // memory only (the status screen's "Dashboard" line).
+    const s = sessions.get(d.id);
+    if (s) s.agent = d.agent;
     e.ports[0]?.postMessage({ type: "ok" });
   } else if (d.type === "preview-end" && d.id) {
     sessions.delete(d.id);
-    e.waitUntil(caches.open(SESSION_CACHE).then((c) => c.delete(`/__preview/${d.id}`)));
+    e.waitUntil(caches.open(SESSION_CACHE).then((c) => c.delete(sessionKey(d.id))));
   }
 });
 
+const sessionKey = (id) => `/__preview/${encodeURIComponent(id)}`;
+
+// Software players run for weeks: drop cached package zips that no saved
+// session uses any more (old versions), after a content change.
+async function pruneZips() {
+  const keep = new Set();
+  const sc = await caches.open(SESSION_CACHE);
+  for (const req of await sc.keys()) {
+    try {
+      const s = await (await sc.match(req)).json();
+      for (const p of s.content?.packages || []) keep.add(`/__zip/${p.sha256}`);
+    } catch { /* unreadable: ignore */ }
+  }
+  const zc = await caches.open(ZIP_CACHE);
+  for (const req of await zc.keys()) {
+    const path = new URL(req.url).pathname;
+    if (!keep.has(path)) {
+      await zc.delete(req);
+      zips.delete(path.slice("/__zip/".length));
+    }
+  }
+}
+
 async function session(id) {
   if (sessions.has(id)) return sessions.get(id);
-  const r = await (await caches.open(SESSION_CACHE)).match(`/__preview/${id}`);
+  const r = await (await caches.open(SESSION_CACHE)).match(sessionKey(id));
   if (!r) return null;
   const s = await r.json();
   sessions.set(id, s);
@@ -185,16 +219,26 @@ async function previewResponse(e, url) {
   if (!id) return null;
   const p = url.pathname;
   if (p === "/content.json") return s ? json(s.content) : json({ error: "preview closed" }, 404);
-  if (p === "/perf") return new Response(null, { status: 204 });
+  if (p === "/perf") {
+    // A software player's frame timings go to its page (play.js), which
+    // sends them to the dashboard with its check-ins.
+    if (s?.web) {
+      const data = await e.request.json().catch(() => null);
+      const wins = await self.clients.matchAll({ type: "window", includeUncontrolled: true });
+      for (const w of wins) w.postMessage({ type: "web-perf", id, data });
+    }
+    return new Response(null, { status: 204 });
+  }
   if (p === "/status/display.json") {
     // The device's arch geometry (arch_header, ...) as its display.json has it.
     return json({ ...(s?.geometry || {}), layout: s?.layout || "screen", ...(s?.outputs ? { span: s.outputs.map((o) => o.name) } : {}) });
   }
   if (p === "/status/status.json") {
+    if (s?.status) return json({ ...s.status, clock: new Date().toLocaleString() });
     return json({ hostname: "Preview", version: "dashboard preview", addresses: "this browser",
       clock: new Date().toLocaleString(), config: "the program editor's unsaved program", display: s?.layout || "screen" });
   }
-  if (p === "/status/agent.json") return json({ state: "connected", last_ok: Date.now(), last_attempt: Date.now() });
+  if (p === "/status/agent.json") return json(s?.agent || { state: "connected", last_ok: Date.now(), last_attempt: Date.now() });
   if (p === "/status/update.json") return json({}); // no OS update running
   // [display] span: the monitors side by side; a 404 means one screen.
   if (p === "/status/outputs.json") return s?.outputs ? json(s.outputs) : new Response("", { status: 404 });
@@ -202,10 +246,37 @@ async function previewResponse(e, url) {
   return null;
 }
 
+// ---------------------------------------------------------------- software players
+// /play and the player's own files, network first, so a software player's
+// page still starts when the browser restarts without a network (its
+// content and packages are in the session and zip caches above).
+const SHELL_CACHE = "signage-web-shell";
+const SHELL = (p) => p === "/play" || p === "/static/play.js" || p === "/static/qrcode.mjs"
+  || p.startsWith("/static/player/");
+
+async function shellResponse(req) {
+  const cache = await caches.open(SHELL_CACHE);
+  const key = new URL(req.url);
+  key.search = "";   // /play?id=... and /play are the same page
+  try {
+    const r = await fetch(req, { cache: "no-cache" });
+    if (r.ok) await cache.put(key.href, r.clone());
+    return r;
+  } catch (err) {
+    const hit = await cache.match(key.href);
+    if (hit) return hit;
+    throw err;
+  }
+}
+
 self.addEventListener("fetch", (e) => {
   const url = new URL(e.request.url);
   if (url.origin !== self.location.origin) return;
   const p = url.pathname;
+  if (e.request.method === "GET" && SHELL(p)) {
+    e.respondWith(shellResponse(e.request));
+    return;
+  }
   if (!(p === "/content.json" || p === "/perf" || p.startsWith("/status/") || p.startsWith("/packages/"))) return;
   e.respondWith((async () => {
     try {

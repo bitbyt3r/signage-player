@@ -21,6 +21,16 @@ const CHARTS = [
   { title: "Memory", unit: "MB", series: [["mem_used_mb", "used"], ["ff_rss_mb", "Firefox"]], min: 0, maxKey: "mem_total_mb" },
   { title: "Temperature", unit: "°C", series: [["temp_cpu", "CPU"], ["temp_gpu", "GPU"]], floorMax: 60 },
 ];
+// Software players (a browser) report what a page can see about itself.
+const WEB_CHARTS = [
+  CHARTS[0], CHARTS[1],
+  { title: "Main thread busy", unit: "%", series: [["long_task_pct", "in long tasks"]], min: 0, floorMax: 10 },
+  { title: "JS heap", unit: "MB", series: [["js_heap_mb", "used"]], min: 0 },
+];
+const COLS = [["t", "Time"], ["fps", "fps"], ["frame_p95", "p95 ms"], ["cpu", "CPU %"], ["gpu_busy", "GPU %"],
+  ["mem_used_mb", "Mem MB"], ["temp_cpu", "CPU °C"], ["temp_gpu", "GPU °C"]];
+const WEB_COLS = [["t", "Time"], ["fps", "fps"], ["frame_p95", "p95 ms"], ["frame_max", "max ms"], ["long_frames", "long frames"],
+  ["long_task_pct", "busy %"], ["js_heap_mb", "heap MB"]];
 const GAP = 25;            // seconds without a sample that break a line
 const W = 560, H = 150, PAD = { l: 40, r: 92, t: 10, b: 22 };
 
@@ -37,7 +47,9 @@ function activeAt(sample, t) {
   return (sample?.active || []).filter((a) => (a.from ?? -Infinity) <= t + 0.5 && (a.to == null || a.to >= t - 0.5));
 }
 
-export function perfPanel(deviceId) {
+// deviceId: a hardware device; or {url, web: true} for a software player.
+export function perfPanel(deviceId, { url = `/api/devices/${deviceId}/perf`, web = false } = {}) {
+  const CHARTS_HERE = web ? WEB_CHARTS : CHARTS;
   const box = h("div", { class: "perf" });
   const tip = h("div", { class: "perf-tip", hidden: true, role: "status" });
   const note = h("p", { class: "muted small" }, "Loading…");
@@ -61,7 +73,7 @@ export function perfPanel(deviceId) {
     }
     if (!s) { tip.hidden = true; return; }
     const rows = [h("div", { class: "perf-tip-time" }, new Date(s.t * 1000).toLocaleTimeString())];
-    CHARTS.forEach((cfg) => {
+    CHARTS_HERE.forEach((cfg) => {
       const vals = cfg.series.filter(([k]) => s[k] != null);
       if (!vals.length) return;
       rows.push(h("div", { class: "perf-tip-row" }, h("span", { class: "muted" }, cfg.title),
@@ -156,25 +168,25 @@ export function perfPanel(deviceId) {
   }
 
   async function load() {
-    const r = await api("GET", `/api/devices/${deviceId}/perf?minutes=60`);
+    const r = await api("GET", `${url}?minutes=60`);
     samples = r.samples;
     t1 = r.now;
     t0 = t1 - 3600;
     charts = [];
     if (!samples.length) {
-      note.textContent = "No performance samples in the last hour. Devices running an older agent don't send them.";
+      note.textContent = web ? "No performance samples in the last hour. The page sends them while it's open and visible."
+        : "No performance samples in the last hour. Devices running an older agent don't send them.";
       box.replaceChildren(note);
       return;
     }
-    const grid = h("div", { class: "perf-grid" }, CHARTS.map(chart));
+    const grid = h("div", { class: "perf-grid" }, CHARTS_HERE.map(chart));
     box.replaceChildren(grid, tip,
       h("details", { class: "small" }, h("summary", {}, "Table of the last 10 minutes"), table()));
   }
 
   function table() {
     const recent = samples.filter((s) => s.t >= t1 - 600).reverse();
-    const cols = [["t", "Time"], ["fps", "fps"], ["frame_p95", "p95 ms"], ["cpu", "CPU %"], ["gpu_busy", "GPU %"],
-      ["mem_used_mb", "Mem MB"], ["temp_cpu", "CPU °C"], ["temp_gpu", "GPU °C"]];
+    const cols = web ? WEB_COLS : COLS;
     return h("div", { class: "table-wrap" }, h("table", { class: "small" },
       h("thead", {}, h("tr", {}, cols.map(([, l]) => h("th", {}, l)), h("th", {}, "On screen"))),
       h("tbody", {}, recent.map((s) => h("tr", {},

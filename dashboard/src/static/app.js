@@ -1,12 +1,13 @@
 // Signage dashboard: a small hash-routed single page app, no build step.
 import { gzImageStream, imageStream, saveStream } from "./image.js";
-import { initParams, overrideForm, schemaForm, withOrder } from "./params.js";
+import { deviceParams, initParams, schemaForm, withOrder } from "./params.js";
 import { initLive, openLive } from "./live.js";
 import { initPerf, perfPanel } from "./perf.js";
 import { archEditor, initArch } from "./arch.js";
 import { biosPanel, initBios } from "./bios.js";
 import { initPearls, viewMultiview, viewPearl, viewPearls } from "./pearls.js";
 import { initPreview, previewPanel } from "./preview.js";
+import { devicesTabs, initSoftware, viewEnroll, viewSoftware, viewSoftwareDevice } from "./software.js";
 import { bundledZips, listZip, readEntry } from "./zip.js";
 
 const $main = document.getElementById("main");
@@ -19,6 +20,7 @@ initLive({ h, api, toast });
 initPreview({ h, api });
 // (setView and every are hoisted function declarations too.)
 initPearls({ h, api, toast, setView, every, ago });
+initSoftware({ h, api, toast, setView, every, ago, errorList });
 let info = null;
 let timer = null;
 let cleanup = null;
@@ -59,6 +61,7 @@ async function api(method, path, body) {
   const data = await r.json().catch(() => ({}));
   if (r.status === 401 && path !== "/api/login") {
     localStorage.removeItem("token");
+    if (location.hash !== "#/login") sessionStorage.setItem("signage.afterLogin", location.hash);
     location.hash = "#/login";
     throw new Error("log in again");
   }
@@ -156,7 +159,10 @@ function viewLogin() {
       try {
         const r = await api("POST", "/api/login", { password: pw.value });
         localStorage.setItem("token", r.token);
-        location.hash = "#/devices";
+        // Back to the page that asked for the login (an enroll QR code, say).
+        const back = sessionStorage.getItem("signage.afterLogin");
+        sessionStorage.removeItem("signage.afterLogin");
+        location.hash = back || "#/devices";
       } catch (x) {
         err.textContent = x.message;
       }
@@ -228,6 +234,7 @@ async function viewDevices() {
   render(d.devices);
   setView(
     h("div", { class: "row spread" }, h("h1", {}, "Devices"), h("span", { class: "muted small" }, `${d.devices.filter((x) => x.online).length} of ${d.devices.length} online`)),
+    devicesTabs("hardware"),
     h("div", { class: "panel" }, bulkBar,
       h("div", { class: "table-wrap" }, h("table", {},
         h("thead", {}, h("tr", {}, h("th", {}, ""), h("th", {}, "Name"), h("th", {}, "Program"), h("th", {}, "Address"),
@@ -606,45 +613,10 @@ async function viewDevice(id) {
 
   // Graphic parameters for this device (a room, say), per package in its program.
   const paramsBox = h("div");
-  const drawParams = async () => {
-    if (!dev.program_id) {
-      paramsBox.replaceChildren(h("p", { class: "muted small" }, "Assign a program to set its graphics' parameters for this device."));
-      return;
-    }
-    let prog, pkgs;
-    try {
-      [prog, pkgs] = await Promise.all([api("GET", `/api/programs/${dev.program_id}`), api("GET", "/api/packages")]);
-    } catch (e) { paramsBox.replaceChildren(h("p", { class: "bad small" }, e.message)); return; }
-    const byId = Object.fromEntries(pkgs.packages.map((x) => [x.id, x]));
-    const used = [];
-    for (const l of prog.layers) for (const it of l.items) {
-      if (!it.package || used.some((u) => u.id === it.package)) continue;
-      const pkg = byId[it.package];
-      const ver = pkg?.versions.find((v) => v.version === (it.version || pkg.active_version));
-      if (ver?.schema?.properties) used.push({ id: it.package, name: pkg.name || it.package, schema: withOrder(ver.schema, ver.schema_order, ver.schema_json), base: it.data || {} });
-    }
-    if (!used.length) {
-      paramsBox.replaceChildren(h("p", { class: "muted small" }, "None of this program's graphics have parameters."));
-      return;
-    }
-    const forms = used.map((u) => ({ ...u, form: overrideForm(u.schema, dev.params?.[u.id] || {}, u.base) }));
-    const err = h("div");
-    paramsBox.replaceChildren(
-      h("p", { class: "muted small" }, "Values set here replace the program's for this device only, in every item of that graphic."),
-      ...forms.map((f) => h("div", { class: "param-pkg" }, forms.length > 1 ? h("h3", {}, f.name) : "", f.form)),
-      err,
-      h("button", { class: "primary", type: "button", onclick: async () => {
-        err.replaceChildren();
-        const params = { ...(dev.params || {}) };
-        try { for (const f of forms) params[f.id] = f.form.getValue(); }
-        catch (e) { return err.replaceChildren(h("div", { class: "bad" }, e.message)); }
-        for (const k of Object.keys(params)) if (!Object.keys(params[k]).length) delete params[k];
-        try {
-          dev = { ...dev, ...(await api("PATCH", `/api/devices/${id}`, { params })) };
-          toast("Saved; the device picks it up at its next check-in");
-        } catch (e) { err.replaceChildren(h("div", { class: "bad" }, e.message), errorList(e)); }
-      } }, "Save parameters"));
-  };
+  const drawParams = () => deviceParams(paramsBox, { programId: dev.program_id, params: dev.params, save: async (params) => {
+    dev = { ...dev, ...(await api("PATCH", `/api/devices/${id}`, { params })) };
+    toast("Saved; the device picks it up at its next check-in");
+  } });
   drawParams();
 
   const notes = h("textarea", { style: "min-height:60px", placeholder: "Location, owner, anything useful",
@@ -1471,12 +1443,17 @@ async function router() {
   const hash = location.hash || "#/devices";
   const token = localStorage.getItem("token");
   document.getElementById("logout").hidden = !token;
-  document.querySelectorAll("#nav a").forEach((a) => a.classList.toggle("active", hash.startsWith(a.getAttribute("href"))));
+  document.querySelectorAll("#nav a").forEach((a) => a.classList.toggle("active", hash.startsWith(a.getAttribute("href"))
+    || (a.getAttribute("href") === "#/devices" && hash.startsWith("#/software"))));
+  if (!token && hash !== "#/login") sessionStorage.setItem("signage.afterLogin", hash);
   if (!token || hash === "#/login") return viewLogin();
   try {
     if (!info) info = await api("GET", "/api/info");
-    const [, page, id] = hash.split("/");
+    const [, page, id, sub] = hash.split("/");
     if (page === "devices" && id) await viewDevice(id);
+    else if (page === "software" && id === "enroll") await viewEnroll(sub);
+    else if (page === "software" && id) await viewSoftwareDevice(decodeURIComponent(id));
+    else if (page === "software") await viewSoftware();
     else if (page === "programs" && id) await viewProgram(id);
     else if (page === "programs") await viewPrograms();
     else if (page === "packages") await viewPackages();
