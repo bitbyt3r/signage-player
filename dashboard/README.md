@@ -400,6 +400,19 @@ layout and per-device graphic parameters all behave the same.
   *Host page*, flagging names that mention FWI, Poppulo or signage. It
   only reads, so it can't see what a host injects into an isolated world
   (as extensions' content scripts are) or does from outside the page.
+  - In a WebView2 app (`chrome.webview` present), *WebView2 app* lists the
+    bridge's members, its host object options, the first messages the app
+    sends the page, and which host objects the app shares. WebView2 can't
+    list those, so the page asks for about 90 likely names (FWI, Poppulo,
+    player, bridge, host, app…) plus any in `?host_objects=a,b` on the
+    player URL, each with a 3-second timeout and only through the async
+    proxies, and reads a few identity properties (`Name`, `Version`,
+    `DeviceId`…) from the ones that answer. It never calls their methods or
+    posts to the app. It asks once a page load and every 30 minutes.
+  - *Address* is the page's full URL (and the one it was loaded with, if
+    it changed), the referrer, and when it's inside another page's frame,
+    the parent and top pages' URLs (or just their origins when they're on
+    another site).
 - **Offline**: the page hands content to the dashboard's service worker
   (`sw.js`), which keeps it and the package zips in the browser's cache, so
   playback continues through network loss, and the page starts again from
