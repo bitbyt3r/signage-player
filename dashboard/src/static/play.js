@@ -15,7 +15,7 @@
 // (see session()), so the dashboard lists every browser separately.
 import { qrcode } from "/static/qrcode.mjs";
 import { outputSize } from "/static/player/layouts.mjs";
-import { probeHost } from "/static/host-probe.mjs";
+import { pageContext, probeHost, probeWebView, watchWebView } from "/static/host-probe.mjs";
 
 const COOKIE = "signage_device";
 const COOKIE_DAYS = 400;             // the longest browsers keep a cookie
@@ -24,6 +24,7 @@ const CONTENT_RENEW_MS = 30 * 60e3;  // fresh package links (they last an hour)
 const PERF_KEEP = 720;               // samples kept while offline (an hour at 5 s)
 const PAIR_POLL_MS = 3000;
 const started = Date.now();
+const loadedUrl = location.href;      // before any history.replaceState
 
 const $ = (id) => document.getElementById(id);
 const frame = $("player");
@@ -200,6 +201,20 @@ function osName() {
 
 const mq = (q) => matchMedia(q).matches;
 
+// A WebView2 app's bridge (chrome.webview): which host objects it answers
+// for. Asked once a page load (it takes a few seconds), again after a while.
+watchWebView();
+let webviewAt = 0, webviewOnce = null;
+function webview() {
+  if (!globalThis.chrome?.webview) return null;
+  if (!webviewOnce || Date.now() - webviewAt > 30 * 60e3) {
+    webviewAt = Date.now();
+    const names = (new URLSearchParams(location.search).get("host_objects") || "").split(",").map((s) => s.trim()).filter(Boolean);
+    webviewOnce = probeWebView({ names }).catch((e) => ({ error: e.message }));
+  }
+  return webviewOnce;
+}
+
 async function environment() {
   const s = screen, dpr = devicePixelRatio || 1;
   const conn = navigator.connection;
@@ -249,6 +264,8 @@ async function environment() {
       service_worker: !!navigator.serviceWorker?.controller },
     storage, battery,
     host: (() => { try { return probeHost({ frame }); } catch (e) { return { error: e.message }; } })(),
+    webview: await webview(),
+    page: (() => { try { return pageContext({ frame, loaded: loadedUrl }); } catch (e) { return { url: location.href, error: e.message }; } })(),
     visible: document.visibilityState === "visible",
     started: started / 1000,
     url: location.href,

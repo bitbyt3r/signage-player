@@ -326,7 +326,47 @@ function webStatus(dev) {
     st.storage ? row("Storage", `${gb(st.storage.usage)} of ${gb(st.storage.quota)}`, st.storage.persisted ? "" : h("span", { class: "muted" }, " · the browser may clear it")) : null,
     st.battery ? row("Battery", `${Math.round(st.battery.level * 100)}%${st.battery.charging ? ", charging" : ""}`) : null,
     row("Page", st.started ? `loaded ${ago(st.started)}` : "?", dev.content_rev ? h("span", { class: "muted mono" }, ` · content ${dev.content_rev}`) : ""),
-    row("Host page", hostReport(st.host)));
+    row("Address", pageReport(st.page, st.url)),
+    row("Host page", hostReport(st.host)),
+    st.webview ? row("WebView2 app", webviewReport(st.webview, st.host?.webview_messages)) : null);
+}
+
+// Where the page is (static/host-probe.mjs pageContext): its full URL, how
+// it was reached, and the pages around it when it's in a frame.
+export function pageReport(p, url) {
+  if (!p) return url ? h("span", { class: "mono small" }, url) : h("span", { class: "muted" }, "not reported yet");
+  const line = (k, v) => (v ? h("div", { class: "small" }, h("span", { class: "muted" }, `${k}: `), h("span", { class: "mono" }, v)) : null);
+  return h("div", {},
+    h("div", { class: "mono small", style: "overflow-wrap:anywhere" }, p.url),
+    line("Loaded as", p.loaded_url),
+    line("Referrer", p.referrer),
+    p.framed ? h("div", { class: "small warn" }, "Inside another page's frame") : null,
+    line("Parent page", p.parent_url),
+    p.top_url !== p.parent_url ? line("Top page", p.top_url) : null,
+    line("Ancestor origins", p.ancestor_origins?.join(" → ")),
+    line("Player frame", p.player_url),
+    h("div", { class: "muted small" }, [p.navigation && `navigation: ${p.navigation}`, p.history_length != null && `history ${p.history_length}`,
+      p.opener ? "opened by another window" : ""].filter(Boolean).join(" · ")));
+}
+
+// What a WebView2 app's bridge offers (static/host-probe.mjs probeWebView).
+export function webviewReport(w, messages) {
+  if (w.error) return h("span", { class: "warn" }, `probe failed: ${w.error}`);
+  const line = (k, v) => (v ? h("div", { class: "small" }, h("span", { class: "muted" }, `${k}: `), h("span", { class: "mono" }, v)) : null);
+  const opts = w.options ? Object.entries(w.options).filter(([, v]) => v != null && !(Array.isArray(v) && !v.length))
+    .map(([k, v]) => `${k}=${typeof v === "object" ? JSON.stringify(v) : v}`).join(", ") : "";
+  return h("div", {},
+    w.objects?.length
+      ? h("div", {}, h("span", { class: "warn" }, `Host objects the app answers for: `),
+        w.objects.map((o) => h("div", { class: "small" }, h("b", { class: "mono" }, `chrome.webview.hostObjects.${o.name}`),
+          Object.keys(o.props || {}).length ? h("span", { class: "mono muted" }, ` { ${Object.entries(o.props).map(([k, v]) => `${k}: ${v}`).join(", ")} }`) : "")))
+      : h("span", { class: "muted" }, `None of ${w.tried || 0} likely host object names answered. Add more with ?host_objects=a,b on the player URL.`),
+    line("Not-found answer", w.not_found_error),
+    line("Other answers", w.other_errors?.join("; ")),
+    line("chrome.webview", w.members?.join(", ")),
+    line("Host object options", opts),
+    messages?.length ? h("div", { class: "small" }, h("span", { class: "muted" }, "Messages from the app: "),
+      messages.map((m) => h("div", { class: "mono small" }, `${ago(m.t)}: ${JSON.stringify(m.data)}${m.source ? ` (from ${m.source})` : ""}`))) : null);
 }
 
 // What the page hosting the player has that a plain browser tab wouldn't

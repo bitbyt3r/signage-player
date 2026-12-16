@@ -269,9 +269,179 @@ export function probeHost({ win = globalThis, frame = null } = {}) {
 
   const vendor = [...report.globals, ...(report.frame?.globals || [])].some((g) => VENDOR_RE.test(g.name) || (g.keys || []).some((k) => VENDOR_RE.test(k)))
     || report.ua_tokens.some((t) => VENDOR_RE.test(t)) || report.elements.some((e) => VENDOR_RE.test(e));
+  const msgs = webviewMessagesSeen();
+  if (msgs.length) report.webview_messages = msgs;
   report.vendor_hint = vendor;
   report.clean = !bridges.length && !report.globals.length && !report.external.length && !report.navigator.length
     && !report.document.length && !report.chrome.length && !report.patched.length && !report.elements.length
-    && !report.ua_tokens.length && !(report.frame?.globals.length || report.frame?.patched.length);
+    && !report.ua_tokens.length && !(report.frame?.globals.length || report.frame?.patched.length) && !msgs.length;
   return report;
+}
+
+// ---------------------------------------------------------------- WebView2
+
+// In a Windows app built on WebView2, chrome.webview is the bridge to the
+// app: postMessage to it, "message" events from it, and hostObjects, the
+// objects the app shared with AddHostObjectToScript. WebView2 has no way to
+// list those, so we ask for likely names (and any given in the page URL as
+// ?host_objects=a,b) and see which ones the app answers for. Each ask is
+// async and given up after a few seconds; nothing is called on the objects
+// besides reading a few identity properties, and never through the sync
+// proxies (they block the page). We never post to the app.
+
+const HOST_OBJECT_NAMES = [
+  "fwi", "FWI", "Fwi", "fwiPlayer", "FwiPlayer", "FWIPlayer", "fwiHost", "FWIHost", "fwiBridge", "FwiBridge",
+  "fourWinds", "FourWinds", "poppulo", "Poppulo", "harmony", "Harmony", "interactive", "Interactive",
+  "player", "Player", "playerApi", "PlayerApi", "PlayerHost", "PlayerBridge", "contentPlayer", "ContentPlayer",
+  "ContentPlayerHost", "signage", "Signage", "display", "Display", "screen", "Screen", "device", "Device",
+  "host", "Host", "hostObject", "HostObject", "bridge", "Bridge", "jsBridge", "JsBridge", "webBridge", "WebBridge",
+  "app", "App", "application", "Application", "api", "Api", "API", "native", "Native", "interop", "Interop",
+  "external", "External", "scriptInterface", "ScriptInterface", "dotnet", "DotNet", "shell", "Shell",
+  "kiosk", "Kiosk", "channel", "Channel", "bound", "boundObject", "sample", "Sample",
+  "settings", "Settings", "config", "Config", "storage", "Storage", "variables", "Variables",
+  "events", "Events", "analytics", "Analytics", "data", "Data", "media", "Media", "log", "Log", "logger", "Logger",
+];
+// Properties read from an object the app answers for, to put a name on it.
+const IDENTITY_PROPS = ["Name", "name", "Version", "version", "ProductName", "productName", "AppName",
+  "DeviceId", "deviceId", "PlayerId", "playerId", "SerialNumber", "serialNumber", "MachineName"];
+
+const NAME_RE = /^[A-Za-z_$][\w$]{0,63}$/;
+const webviewMessages = [];
+let webviewWatched = false;
+
+function summarize(v, depth = 0) {
+  if (v == null || typeof v === "number" || typeof v === "boolean") return v;
+  if (typeof v === "string") return cut(v, 300);
+  if (typeof v !== "object" || depth > 2) return `(${typeof v})`;
+  if (Array.isArray(v)) return v.slice(0, 10).map((x) => summarize(x, depth + 1));
+  const out = {};
+  for (const k of Object.keys(v).slice(0, 20)) out[k] = summarize(v[k], depth + 1);
+  return out;
+}
+
+/** Keep the first messages the app sends the page (they often name it). */
+export function watchWebView(win = globalThis) {
+  const wv = win.chrome?.webview;
+  if (!wv || webviewWatched) return;
+  webviewWatched = true;
+  try {
+    wv.addEventListener("message", (e) => {
+      if (webviewMessages.length >= 10) return;
+      let data;
+      try { data = summarize(e.data); } catch { data = "(unreadable)"; }
+      webviewMessages.push({ t: Date.now() / 1000, data, source: cut(e.source ?? "", 200),
+        buffers: e.additionalObjects?.length || 0 });
+    });
+  } catch { /* not allowed */ }
+}
+
+function withTimeout(p, ms, cancel) {
+  let timer;
+  return Promise.race([p, new Promise((_, no) => { timer = setTimeout(() => { cancel?.(); no(new Error("timeout")); }, ms); })])
+    .finally(() => clearTimeout(timer));
+}
+
+function errText(e) {
+  return cut(e?.message || String(e), 160);
+}
+
+/**
+ * What chrome.webview offers: its members, the host object options, which of
+ * the likely host object names the app answers for, and the messages it has
+ * sent. Resolves within about timeoutMs * 2.
+ */
+export async function probeWebView({ win = globalThis, names = [], timeoutMs = 3000 } = {}) {
+  const wv = win.chrome?.webview;
+  if (!wv) return null;
+  watchWebView(win);
+  const out = { members: [], options: null, objects: [], tried: 0, not_found_error: "" };
+  try {
+    for (const k of keysOf(wv)) {
+      let type = "?";
+      try { const d = Object.getOwnPropertyDescriptor(wv, k) || Object.getOwnPropertyDescriptor(Object.getPrototypeOf(wv), k); type = d && "value" in d ? typeof d.value : "accessor"; } catch { /* skip */ }
+      out.members.push(`${k}: ${type}`);
+    }
+  } catch { /* skip */ }
+  const ho = wv.hostObjects;
+  if (!ho) return out;
+  try {
+    const opts = ho.options;
+    if (opts) {
+      out.options = {};
+      for (const k of ["forceLocalProperties", "log", "shouldSerializeDates", "defaultSyncProxy", "forceAsyncMethodMatches",
+        "ignoreMemberNotFoundError", "shouldPassTypedArraysAsArrays"]) {
+        try {
+          const v = opts[k];
+          out.options[k] = typeof v === "function" ? "(function)" : Array.isArray(v) ? v.map((x) => cut(String(x), 60)).slice(0, 30)
+            : v instanceof RegExp ? String(v) : summarize(v);
+        } catch { /* skip */ }
+      }
+    }
+  } catch { /* skip */ }
+
+  const all = [...new Set([...names.filter((n) => NAME_RE.test(n)), ...HOST_OBJECT_NAMES])].slice(0, 160);
+  out.tried = all.length;
+  const cancel = (p) => () => { try { ho.cancelPromise?.(p); } catch { /* best effort */ } };
+  const errors = new Map();
+  await Promise.all(all.map(async (name) => {
+    let p;
+    try {
+      p = Promise.resolve(ho[name]);
+      const obj = await withTimeout(p, timeoutMs, cancel(p));
+      if (obj == null) return;
+      const found = { name, props: {} };
+      await Promise.all(IDENTITY_PROPS.map(async (prop) => {
+        let q;
+        try {
+          q = obj.getHostProperty ? obj.getHostProperty(prop) : obj[prop];
+          const v = await withTimeout(Promise.resolve(q), timeoutMs, cancel(q));
+          if (v != null && typeof v !== "object" && typeof v !== "function") found.props[prop] = cut(String(v), 120);
+        } catch { /* no such member */ }
+      }));
+      out.objects.push(found);
+    } catch (e) {
+      const t = errText(e);
+      errors.set(t, (errors.get(t) || 0) + 1);
+    }
+  }));
+  // The usual "not found" answer (the most common error), and any others:
+  // an odd error for one name can mean the object is there but refused.
+  const sorted = [...errors.entries()].sort((a, b) => b[1] - a[1]);
+  out.not_found_error = sorted[0]?.[0] || "";
+  if (sorted.length > 1) out.other_errors = sorted.slice(1, 10).map(([e, n]) => `${e} (${n})`);
+  out.objects.sort((a, b) => a.name.localeCompare(b.name));
+  return out;
+}
+
+export function webviewMessagesSeen() {
+  return webviewMessages.slice();
+}
+
+// ---------------------------------------------------------------- where the page is
+
+/** The page's full address, how it was reached and what it sits inside. */
+export function pageContext({ win = globalThis, frame = null, loaded = "" } = {}) {
+  const loc = win.location;
+  const out = {
+    url: loc.href,
+    loaded_url: loaded && loaded !== loc.href ? loaded : undefined,
+    referrer: win.document.referrer || "",
+    framed: false,
+    history_length: win.history?.length ?? null,
+    opener: false,
+  };
+  try { out.framed = win.top !== win; } catch { out.framed = true; }
+  try { out.opener = !!win.opener; } catch { out.opener = true; }
+  if (loc.ancestorOrigins?.length) out.ancestor_origins = [...loc.ancestorOrigins];
+  if (out.framed) {
+    for (const [k, w] of [["parent_url", win.parent], ["top_url", win.top]]) {
+      try { out[k] = w.location.href; } catch { out[k] = "(another origin, not readable)"; }
+    }
+  }
+  try { if (frame?.contentWindow) out.player_url = frame.contentWindow.location.href; } catch { /* cross-origin */ }
+  try {
+    const nav = win.performance?.getEntriesByType?.("navigation")?.[0];
+    if (nav) out.navigation = nav.type;
+  } catch { /* skip */ }
+  return out;
 }
