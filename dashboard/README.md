@@ -363,7 +363,9 @@ layout and per-device graphic parameters all behave the same.
   click it in the list of screens showing a code), then pick an existing
   device or create one. The screen moves itself to `/play?id=<id>` within
   3 seconds. A `/play?id=` the dashboard doesn't know shows the same code,
-  with that ID offered when creating the device.
+  with that ID offered when creating the device. The list has one entry per
+  screen, its latest code (a page gets a new one each time it reloads), and
+  drops a screen once its ID is added.
 - **A software device's page**: program, graphic parameters, name (separate
   from the ID), notes and *Layout*: Screen or LED arch (with the arch
   editor), a fixed *Resolution* rendered and scaled to fit the window
