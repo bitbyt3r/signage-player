@@ -6,6 +6,7 @@ import { initPerf, perfPanel } from "./perf.js";
 import { archEditor, initArch } from "./arch.js";
 import { biosPanel, initBios } from "./bios.js";
 import { initPearls, viewMultiview, viewPearl, viewPearls } from "./pearls.js";
+import { initPhotos, photosButton } from "./photos.js";
 import { initPreview, previewPanel } from "./preview.js";
 import { devicesTabs, initSoftware, viewEnroll, viewSoftware, viewSoftwareDevice } from "./software.js";
 import { bundledZips, listZip, readEntry } from "./zip.js";
@@ -18,6 +19,7 @@ initBios({ h, api, toast });
 initArch({ h });
 initLive({ h, api, toast });
 initPreview({ h, api });
+initPhotos({ h, api, toast });
 // (setView and every are hoisted function declarations too.)
 initPearls({ h, api, toast, setView, every, ago });
 initSoftware({ h, api, toast, setView, every, ago, errorList });
@@ -1129,10 +1131,10 @@ async function viewPackages() {
   const pkgPanel = (p) => h("div", { class: "panel" },
     h("div", { class: "row spread" },
       h("div", {}, h("h2", { style: "margin:0" }, p.name || p.id), h("div", { class: "muted small mono" }, p.id), p.description ? h("div", { class: "muted small" }, p.description) : ""),
-      h("button", { class: "small danger", onclick: async () => {
+      h("div", { class: "row" }, photosButton(p, viewPackages), h("button", { class: "small danger", onclick: async () => {
         if (!confirm(`Delete ${p.id} and all its versions?`)) return;
         try { await api("DELETE", `/api/packages/${encodeURIComponent(p.id)}`); viewPackages(); } catch (e) { toast(e.message); }
-      } }, "Delete package")),
+      } }, "Delete package"))),
     h("div", { class: "table-wrap" }, h("table", { style: "margin-top:10px" },
       h("thead", {}, h("tr", {}, h("th", {}, "Version"), h("th", {}, "Uploaded"), h("th", {}, "Size"), h("th", {}, "SHA-256"), h("th", {}, ""))),
       h("tbody", {}, p.versions.map((v) => h("tr", {},

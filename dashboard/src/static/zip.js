@@ -43,3 +43,40 @@ export function bundledZips(entries) {
   const zips = entries.filter((e) => e.name.toLowerCase().endsWith(".zip") && !junk(e.name));
   return zips.length ? zips : null;
 }
+
+// ---- writing: files are stored, not compressed (photos don't shrink anyway)
+
+const CRC = new Uint32Array(256).map((_, n) => {
+  for (let k = 0; k < 8; k++) n = n & 1 ? 0xedb88320 ^ (n >>> 1) : n >>> 1;
+  return n;
+});
+export function crc32(bytes) {
+  let c = 0xffffffff;
+  for (let i = 0; i < bytes.length; i++) c = CRC[(c ^ bytes[i]) & 255] ^ (c >>> 8);
+  return (c ^ 0xffffffff) >>> 0;
+}
+
+// files: [{name, data: Uint8Array}] -> the zip as a list of parts for a Blob.
+export function writeZip(files) {
+  const enc = new TextEncoder(), parts = [], dir = [];
+  let at = 0, dirSize = 0;
+  for (const { name, data } of files) {
+    const n = enc.encode(name), crc = crc32(data);
+    // From "version needed" to "extra length": the same in both headers.
+    const common = (v, p) => {
+      v.setUint16(p, 20, true); v.setUint16(p + 2, 0x0800, true); v.setUint16(p + 4, 0, true);   // UTF-8 names, stored
+      v.setUint16(p + 6, 0, true); v.setUint16(p + 8, 0x21, true);                                // 1980-01-01
+      v.setUint32(p + 10, crc, true); v.setUint32(p + 14, data.length, true); v.setUint32(p + 18, data.length, true);
+      v.setUint16(p + 22, n.length, true); v.setUint16(p + 24, 0, true);
+    };
+    const local = new DataView(new ArrayBuffer(30)), cen = new DataView(new ArrayBuffer(46));
+    local.setUint32(0, 0x04034b50, true); common(local, 4);
+    cen.setUint32(0, 0x02014b50, true); cen.setUint16(4, 20, true); common(cen, 6); cen.setUint32(42, at, true);
+    parts.push(local, n, data); dir.push(cen, n);
+    at += 30 + n.length + data.length; dirSize += 46 + n.length;
+  }
+  const end = new DataView(new ArrayBuffer(22));
+  end.setUint32(0, 0x06054b50, true); end.setUint16(8, files.length, true); end.setUint16(10, files.length, true);
+  end.setUint32(12, dirSize, true); end.setUint32(16, at, true);
+  return [...parts, ...dir, end];
+}

@@ -254,7 +254,15 @@ for the pings. Wakes themselves are a message each.
   same files under the same version is a no-op, however they were zipped. Versions are immutable. Programs use the package's *active*
   version unless an item pins one, so *Make active* rolls a version out to
   every device, and switching back rolls it back. Versions that are active
-  or pinned can't be deleted.
+  or pinned can't be deleted. A graphic that carries its own photos (its
+  manifest has `"v_signage": {"photos": {"index": "photos.json", "dir":
+  "photos", "maxSize": 2560}}`) gets a *Photos* button: add, reorder and
+  remove photos, and saving makes and activates a new version of the package
+  (`1.0.0-photos.1`, `.2`, ...) with them in it. The browser turns, shrinks
+  (to `maxSize` pixels) and re-saves each photo as JPEG. The index lists them
+  in order: `{"photos": ["photos/001-name.jpg", ...]}`. After uploading a
+  newer version of the graphic itself, open *Photos* to bring the old ones
+  back. Items that pin a version don't follow.
 - **Performance**: each device page graphs its last hour: frame time
   (median and 95th percentile) and frame rate from the player, CPU and GPU
   load, memory (and Firefox's share), and CPU and GPU temperature. Hover a
