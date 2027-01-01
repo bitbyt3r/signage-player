@@ -226,6 +226,40 @@ def test_pairing(aws):
     assert call("POST", f"/api/webpair/{code2}", {"device_id": "kiosk-9"}, token=tok)[0] == 200
 
 
+def test_pairing_lists_each_screens_latest_code(aws):
+    tok = login()
+    env = {"browser": "Edge 159", "os": "Windows", "screen": {"width": 1080, "height": 1920}}
+
+    def ask(**body):
+        return call("POST", "/web/pair", {"env": env, **body})[1]["code"]
+
+    def listed():
+        return [p["code"] for p in call("GET", "/api/webpair", token=tok)[1]["pairs"]]
+
+    # The same browser reloading, with and without an ID.
+    old = ask(session="s-aaaa")
+    blank = ask(session="s-aaaa")
+    assert listed() == [blank]
+    # A player that loses its storage has a new session each time; its ID tells.
+    ask(id="room-1", session="s-bbbb")
+    room1 = ask(id="room-1", session="s-cccc")
+    assert listed() == [room1, blank]
+    # Other screens keep their own entries: another ID, another browser with no ID,
+    # and pages from before sessions were sent, which can't be told apart.
+    room2 = ask(id="room-2")
+    other = ask(session="s-dddd")
+    legacy = [ask(), ask()]
+    assert listed() == [*legacy[::-1], other, room2, room1, blank]
+    # A code that's no longer listed still works.
+    assert call("GET", f"/api/webpair/{old}", token=tok)[0] == 200
+    # Adding the ID takes the screen off the list.
+    assert call("POST", "/api/webdevices", {"id": "room-1"}, token=tok)[0] == 200
+    assert room1 not in listed()
+    # Enrolling a screen doesn't bring its older codes back.
+    assert call("POST", f"/api/webpair/{blank}", {"device_id": "room-1"}, token=tok)[0] == 200
+    assert listed() == [*legacy[::-1], other, room2]
+
+
 def test_play_page_is_served(aws):
     s, body = call("GET", "/play")
     assert s == 200 and "/static/play.js" in body

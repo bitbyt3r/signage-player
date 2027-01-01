@@ -73,7 +73,10 @@ function claim(name) {
   });
 }
 
-async function session() {
+let sessionId = null;
+const session = () => (sessionId ??= findSession());   // once per page: a second claim would find its own lock
+
+async function findSession() {
   let base = urlSession || store.get("signage.web.session") || "";
   if (!ID_RE.test(base)) {
     const a = "abcdefghjkmnpqrstuvwxyz23456789", r = crypto.getRandomValues(new Uint8Array(8));
@@ -472,11 +475,12 @@ async function pair(askedId = "") {
       pixel_ratio: devicePixelRatio, orientation: screen.orientation?.type || "" },
       viewport: { width: innerWidth, height: innerHeight } };
   } catch { /* leave it out */ }
+  const session_ = await session();   // so the dashboard lists this screen once, by its latest code
   for (;;) {
     let code;
     try {
       const r = await fetch("/web/pair", { method: "POST", cache: "no-store", headers: { "content-type": "application/json" },
-        body: JSON.stringify({ env, id: askedId }) });
+        body: JSON.stringify({ env, id: askedId, session: session_ }) });
       if (!r.ok) throw new Error(`HTTP ${r.status}`);
       ({ code } = await r.json());
     } catch (e) {

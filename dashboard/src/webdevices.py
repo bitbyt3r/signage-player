@@ -433,7 +433,9 @@ def start_pair(req):
     code = "".join(secrets.choice(PAIR_ALPHABET) for _ in range(8))
     env = body.get("env") if isinstance(body.get("env"), dict) else {}
     asked = body.get("id") if isinstance(body.get("id"), str) and ID_RE.match(body.get("id") or "") else ""
+    sid = body.get("session") if isinstance(body.get("session"), str) and SESSION_RE.match(body["session"]) else ""
     item = {"pk": f"WEBPAIR#{code}", "sk": "META", "kind": "webpair", "code": code, "created": c.now(),
+            "created_at": str(time.time()), "session": sid,
             "env": c.dumps(env)[:20000], "asked_id": asked, "ip": req.ip, "ttl": c.now() + PAIR_TTL + 3600}
     c.put(item)
     return resp(200, {"code": code, "expires": item["created"] + PAIR_TTL, "poll": 3})
@@ -445,11 +447,37 @@ def poll_pair(req, code):
     return resp(200, {"device_id": item.get("device_id", "")})
 
 
+def screen_keys(item):
+    """What tells one waiting screen from another. Its browser session; and,
+    for a screen that asked for an ID, that ID with its address and browser,
+    since some players forget their storage (so their session) at each reload."""
+    keys = []
+    if item.get("session"):
+        keys.append(("session", item["session"]))
+    if item.get("asked_id"):
+        env = c.loads(item.get("env"), {})
+        keys.append(("asked", item["asked_id"], item.get("ip", ""), env.get("browser"), env.get("os"),
+                     c.dumps(env.get("screen"))))
+    return keys
+
+
 @route("GET", "/api/webpair")
 def list_pairs(req):
-    live = [pair_view(i) for i in c.by_kind("webpair")
-            if int(i.get("created", 0)) >= c.now() - PAIR_TTL and not i.get("device_id")]
-    return resp(200, {"pairs": sorted(live, key=lambda p: -p["created"])})
+    """Screens waiting to be enrolled, newest first: each screen's latest code
+    only (a page gets a new one whenever it reloads). A screen whose ID has
+    been added since isn't listed: it opens that device by itself. Codes left
+    out of the list still work until they expire."""
+    live = [i for i in c.by_kind("webpair") if int(i.get("created", 0)) >= c.now() - PAIR_TTL]
+    live.sort(key=lambda i: -float(i.get("created_at") or i["created"]))
+    added = {i["id"] for i in c.by_kind("webdevice")}
+    seen, out = set(), []
+    for i in live:
+        keys = screen_keys(i)
+        old = any(k in seen for k in keys)
+        seen.update(keys)
+        if not old and not i.get("device_id") and i.get("asked_id") not in added:
+            out.append(pair_view(i))
+    return resp(200, {"pairs": out})
 
 
 @route("GET", "/api/webpair/{code}")
